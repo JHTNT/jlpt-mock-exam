@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JLPT 模擬考</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="notice" class="notice" role="status" aria-live="polite">正在讀取題庫…</div>
+
+  <main>
+    <!-- 首頁：精簡試卷總覽與作答紀錄 -->
+    <section id="home" class="homeView" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <h1><span lang="en">JLPT</span> 模擬考</h1>
+          <span id="catalogCount" class="metaText"></span>
+        </div>
+        <span id="progressSummary" class="summaryBadge" hidden></span>
+      </header>
+
+      <div class="homeLayout">
+        <!-- 主區：精簡級別切換 + 緊湊試卷格 -->
+        <section class="catalogPane" aria-label="選擇試卷">
+          <div class="catalogControls">
+            <div id="levels" class="levelSegmented" role="radiogroup" aria-label="選擇級別"></div>
+            <div id="statusFilters" class="filterSegmented" role="group" aria-label="篩選試卷狀態">
+              <button type="button" class="filterBtn active" data-filter="all">全部</button>
+              <button type="button" class="filterBtn" data-filter="todo">未作答</button>
+              <button type="button" class="filterBtn" data-filter="active">作答中</button>
+              <button type="button" class="filterBtn" data-filter="done">已交卷</button>
+            </div>
+          </div>
+
+          <div id="paperList" class="paperGrid"></div>
+        </section>
+
+        <!-- 右側欄：我的作答紀錄 -->
+        <aside class="recordsPane" aria-labelledby="historyHeading">
+          <header class="recordsHeader">
+            <h2 id="historyHeading" tabindex="-1">我的作答紀錄</h2>
+            <span id="recordCount" class="countPill">0</span>
+          </header>
+          <div id="previous" class="recordsList"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 考試作答與檢討桌 -->
+    <section id="desk" class="deskView" hidden>
+      <header class="deskHeader">
+        <div class="deskHeaderRow">
+          <div class="deskLeft">
+            <button type="button" class="btnGhost backBtn" id="homeBtn">← 返回</button>
+            <div class="examHeading">
+              <span id="examLevelBadge" class="levelBadge"></span>
+              <h1 id="examTitle" tabindex="-1"></h1>
+              <span id="phaseInfo" class="phaseTag"></span>
+            </div>
+          </div>
+
+          <div class="deskRight">
+            <div class="fontControl" role="group" aria-label="題目字體大小">
+              <button type="button" class="fontBtn" data-font="sm" title="較小字體" aria-label="較小字體">A-</button>
+              <button type="button" class="fontBtn" data-font="md" title="標準字體" aria-label="標準字體">A</button>
+              <button type="button" class="fontBtn" data-font="lg" title="較大字體" aria-label="較大字體">A+</button>
+            </div>
+            <span id="clock" class="clockBadge" aria-live="off"></span>
+          </div>
+        </div>
+        <div class="progressTrack" aria-hidden="true">
+          <div id="progressFill" class="progressFill"></div>
+        </div>
+      </header>
+
+      <div id="sound" class="soundBar" hidden>
+        <div class="soundMeta">
+          <span class="soundDot" aria-hidden="true"></span>
+          <strong id="soundLabel"></strong>
+        </div>
+        <audio preload="metadata" id="player"></audio>
+        <div class="soundControls">
+          <button type="button" id="playPause" class="btnPrimary soundBtn">播放</button>
+          <span id="advanceStatus" class="advanceBadge" role="status"></span>
+        </div>
+      </div>
+
+      <div id="deskGrid" class="deskGrid">
+        <article id="question" class="questionSurface"></article>
+
+        <details id="answerSheet" class="answerSheet">
+          <summary class="sheetSummary">
+            <span class="sheetTitle">答題卡</span>
+            <span id="count" class="sheetCount"></span>
+          </summary>
+          <div id="sheetLegend" class="sheetLegend"></div>
+          <div id="map" class="sheetMap"></div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <!-- 圖片放大檢視視窗 -->
+  <dialog id="lightbox" class="lightbox" aria-label="放大檢視題目附圖">
+    <div class="lightboxBar">
+      <span class="lightboxCaption">題目附圖（點擊背景或按 Esc 關閉）</span>
+      <button type="button" id="lightboxClose" class="btnGhost lightboxCloseBtn">關閉 ✕</button>
+    </div>
+    <div class="lightboxBody">
+      <img id="lightboxImg" alt="放大後的題目附圖">
+    </div>
+  </dialog>
+</body>
+</html>

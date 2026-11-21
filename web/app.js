@@ -1,0 +1,1227 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const subjects = ["", "文字・語彙", "文法", "讀解", "聽解"];
+const prefix = "jlpt-mock-exam.v1.";
+const fontKey = "jlpt-mock-exam.ui.font";
+
+let papers = [], exam, session, review = false, activeTrack = "", ticket = 0;
+let releasePaper = null;
+let selectedLevel = null;
+let statusFilter = "all";
+let isOpening = false;
+let lastPassageKey = null;
+let lastPassageScroll = 0;
+
+const part = id => id.includes("_vietnam");
+const levelOf = id => id.split("_")[1];
+const label = id => id.slice(0, 7).replace("-", " / ") + (part(id) ? " · 越南卷" : "");
+const media = path => "/media/" + exam.id + "/" + path.split("/").map(encodeURIComponent).join("/");
+
+function element(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+function button(text, action, cls) {
+  const el = element("button", text, cls);
+  el.type = "button";
+  el.onclick = action;
+  return el;
+}
+function japanese(markup, cls = "") {
+  const box = element("div", null, "jp" + (cls ? " " + cls : ""));
+  box.lang = "ja";
+  const template = document.createElement("template");
+  template.innerHTML = markup || "";
+  const allowed = new Set("P U BR SPAN DIV B CENTER TABLE TBODY THEAD TR TH TD".split(" "));
+  for (const node of Array.from(template.content.querySelectorAll("*"))) {
+    if (!allowed.has(node.tagName)) node.replaceWith(...node.childNodes);
+    else for (const attr of Array.from(node.attributes)) node.removeAttribute(attr.name);
+  }
+  box.append(template.content);
+  return box;
+}
+
+/* ---------- 字體大小偏好 ---------- */
+function applyFont(size) {
+  const valid = ["sm", "md", "lg"].includes(size) ? size : "md";
+  if (valid === "md") document.documentElement.removeAttribute("data-font");
+  else document.documentElement.setAttribute("data-font", valid);
+  for (const btn of document.querySelectorAll(".fontBtn")) {
+    const active = btn.dataset.font === valid;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  try { localStorage.setItem(fontKey, valid); } catch {}
+}
+
+/* ---------- 圖片放大檢視 ---------- */
+function openLightbox(src, alt) {
+  const dlg = $("lightbox");
+  const img = $("lightboxImg");
+  img.src = src;
+  img.alt = alt || "放大後的題目附圖";
+  if (typeof dlg.showModal === "function") dlg.showModal();
+  else dlg.setAttribute("open", "");
+}
+function closeLightbox() {
+  const dlg = $("lightbox");
+  if (dlg.open) {
+    if (typeof dlg.close === "function") dlg.close();
+    else dlg.removeAttribute("open");
+  }
+}
+
+/* ---------- 本地進度儲存 ---------- */
+function loadSaved(id) {
+  try { return JSON.parse(localStorage.getItem(prefix + id)); }
+  catch { return null; }
+}
+function computeResult() {
+  if (!exam || !session) return null;
+  const total = exam.items.length;
+  const answered = Object.keys(session.answers || {}).length;
+  const correct = exam.items.filter((q, i) => session.answers[i] === q.answer).length;
+  return { total, answered, correct, accuracy: total ? Math.round(correct / total * 100) : 0 };
+}
+function save() {
+  if (!releasePaper || !exam || !session) return;
+  session.total = exam.items.length;
+  session.updatedAt = Date.now();
+  if (session.stage === "done") session.result = computeResult();
+  try { localStorage.setItem(prefix + exam.id, JSON.stringify(session)); }
+  catch { $("notice").textContent = "瀏覽器無法儲存進度，請保持此頁開啟。"; }
+}
+async function json(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw Error("無法載入題庫，請確認本機服務正在執行。");
+  return res.json();
+}
+
+/* ---------- 題庫正規化與雜湊驗證 ---------- */
+function normalize(id, raw) {
+  const items = [];
+  for (const [section, group] of raw.sections.entries()) {
+    const subject = Math.floor(group.questionType / 10);
+    // Variant papers can lack shared passages. Keep standalone language items
+    // and listening items with printed, pictured or explicitly spoken options.
+    if (part(id) && !(subject === 1 || [21, 22].includes(group.questionType) || subject === 4)) continue;
+    function visit(q, parents, path) {
+      if (!q) return;
+      if (q.questions) {
+        q.questions.forEach((child, i) => visit(child, [...parents, q], [...path, i]));
+        return;
+      }
+      const chain = [...parents, q];
+      let options = q.options || [];
+      if (!options.length && subject === 4) {
+        if (group.questionType === 41 && !chain.some(v => v.image)) return;
+        const match = group.title.normalize("NFKC").match(/1\s*から\s*([34])/);
+        if (!match) return;
+        options = Array.from({length: Number(match[1])}, (_, i) => String(i + 1));
+      }
+      if (!options.length) return;
+      items.push({section, subject, group, parents, q, path, options, answer: Number(q.answer),
+        audio: chain.find(v => v.audio)?.audio, subtitle: chain.find(v => v.subtitle)?.subtitle});
+    }
+    group.questions.forEach((q, i) => visit(q, [], [section, i]));
+  }
+  return {id, items, base: raw.base, listen: items.findIndex(q => q.subject === 4)};
+}
+async function questionKeys(items) {
+  const encoder = new TextEncoder();
+  return Promise.all(items.map(async item => {
+    const material = [item.group, ...item.parents, item.q].map(node =>
+      [node.title, node.reference, node.image, node.audio, node.subtitle]);
+    const data = [item.q.identity, item.subject, material, item.options, item.answer];
+    const hash = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(data)));
+    return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  }));
+}
+function restoreRecord(record, keys, paper) {
+  if (!record.questionKeys) {
+    if (!confirm("舊紀錄只有題號。請確認這份題庫和上次作答的題目、順序相同，再沿用答案。取消會保留紀錄並返回選卷。")) return false;
+  } else if (record.questionKeys.some((key, i) => key !== keys[i]) || record.questionKeys.length !== keys.length) {
+    const indices = new Map(keys.map((key, i) => [key, i]));
+    const answers = {};
+    for (const [old, choice] of Object.entries(record.answers)) {
+      const index = indices.get(record.questionKeys[old]);
+      if (index !== undefined) answers[index] = choice;
+    }
+    const lost = Object.keys(record.answers).length - Object.keys(answers).length;
+    if (lost && !confirm("題庫已變更，有 " + lost + " 題已答題目已修改或移除。要只沿用其餘答案嗎？取消會保留原紀錄。")) return false;
+    record.answers = answers;
+    const index = indices.get(record.questionKeys[record.index]);
+    if (index === undefined) {
+      record.index = record.stage === "listening" || record.stage === "break" ? paper.listen : 0;
+      record.track = null;
+      record.position = 0;
+      record.advanceAt = null;
+    } else record.index = index;
+  }
+  return true;
+}
+
+// Resolve with a release function while the browser holds the exclusive lock.
+function acquirePaper(id) {
+  return new Promise((resolve, reject) => {
+    navigator.locks.request(prefix + id, {ifAvailable: true}, lock => {
+      if (!lock) { resolve(null); return; }
+      return new Promise(release => resolve(release));
+    }).catch(reject);
+  });
+}
+
+function referencePaper(id) {
+  const month = paper => Number(paper.slice(0, 4)) * 12 + Number(paper.slice(5, 7));
+  const distance = paper => Math.abs(month(paper) - month(id));
+  return papers.filter(paper => !part(paper) && levelOf(paper) === levelOf(id))
+    .sort((a, b) => distance(a) - distance(b) || a.localeCompare(b))[0];
+}
+function paperNoteText(id) {
+  if (!part(id)) return "一般卷 · 筆試與聽解分段計時";
+  const ref = referencePaper(id);
+  return ref
+    ? "部分試題 · 時限參照 " + levelOf(ref) + " " + label(ref)
+    : "部分試題 · 不限時練習";
+}
+function recordStatus(saved) {
+  if (!saved) return "todo";
+  return saved.stage === "done" ? "done" : "active";
+}
+
+/* ==========================================================================
+   首頁渲染：級別分頁、狀態篩選、年份分組試卷卡片、我的作答紀錄
+   ========================================================================== */
+
+function setOpeningState(opening) {
+  isOpening = opening;
+  for (const btn of document.querySelectorAll(".paperTile, .recordOpenBtn")) {
+    btn.disabled = opening;
+  }
+}
+
+function renderLevelTabs() {
+  const container = $("levels");
+  const levels = [...new Set(papers.map(levelOf))].sort();
+  if (!selectedLevel || !levels.includes(selectedLevel)) {
+    selectedLevel = levels.includes("N3") ? "N3" : levels[0];
+  }
+  container.replaceChildren();
+  for (const level of levels) {
+    const count = papers.filter(id => levelOf(id) === level).length;
+    const option = element("label", null, "levelTab");
+    const radio = element("input");
+    radio.type = "radio";
+    radio.name = "level";
+    radio.id = "level-" + level;
+    radio.value = level;
+    radio.checked = level === selectedLevel;
+
+    const box = element("span", null, "levelTabBox");
+    box.append(level, element("span", String(count), "levelTabCount"));
+    option.append(radio, box);
+    container.append(option);
+  }
+}
+
+function renderSummaryPills() {
+  const levels = [...new Set(papers.map(levelOf))];
+  $("catalogCount").textContent = levels.length + " 級別 · " + papers.length + " 份試卷";
+  let done = 0, active = 0;
+  for (const id of papers) {
+    const saved = loadSaved(id);
+    if (!saved) continue;
+    if (saved.stage === "done") done++;
+    else active++;
+  }
+  const summary = $("progressSummary");
+  if (done || active) {
+    const parts = [];
+    if (done) parts.push("已完成 " + done);
+    if (active) parts.push("作答中 " + active);
+    summary.textContent = parts.join(" · ");
+    summary.hidden = false;
+  } else {
+    summary.hidden = true;
+  }
+}
+
+function renderPaperCards() {
+  const list = $("paperList");
+  list.replaceChildren();
+
+  const levelIds = papers.filter(id => levelOf(id) === selectedLevel);
+  const counts = { all: levelIds.length, todo: 0, active: 0, done: 0 };
+  for (const id of levelIds) counts[recordStatus(loadSaved(id))]++;
+
+  const filterNames = { all: "全部", todo: "未作答", active: "作答中", done: "已交卷" };
+  for (const btn of $("statusFilters").querySelectorAll(".filterBtn")) {
+    const key = btn.dataset.filter;
+    btn.classList.toggle("active", key === statusFilter);
+    btn.setAttribute("aria-pressed", String(key === statusFilter));
+    btn.textContent = filterNames[key] + (counts[key] ? " " + counts[key] : "");
+  }
+
+  const visible = levelIds.filter(id => statusFilter === "all" || recordStatus(loadSaved(id)) === statusFilter);
+  if (!visible.length) {
+    list.append(element("p", "目前沒有符合條件的試卷。", "empty"));
+    return;
+  }
+
+  for (const id of visible) {
+    const saved = loadSaved(id);
+    const status = recordStatus(saved);
+    const answered = saved ? Object.keys(saved.answers || {}).length : 0;
+    const total = saved?.total || saved?.result?.total || null;
+
+    const tile = element(
+      "button",
+      null,
+      "paperTile" + (status === "active" ? " isActive" : status === "done" ? " isDone" : "")
+    );
+    tile.type = "button";
+    tile.id = "paper-" + id;
+    tile.dataset.paperId = id;
+    tile.disabled = isOpening;
+    tile.title = levelOf(id) + " " + label(id) + " — " + paperNoteText(id);
+    tile.onclick = () => openPaper(id);
+
+    const row1 = element("div", null, "tileRow1");
+    row1.append(element("span", id.slice(0, 7).replace("-", " / "), "tileDate"));
+    if (part(id)) row1.append(element("span", "越南", "tileVariant"));
+
+    const row2 = element("div", null, "tileRow2");
+    const statusEl = element("span", null, "tileStatus" + (status !== "todo" ? " " + status : ""));
+    const dot = element("span", null, "statusDot" + (status !== "todo" ? " " + status : ""));
+
+    let statusText;
+    if (status === "done") {
+      statusText = saved?.result
+        ? saved.result.accuracy + "%（" + saved.result.correct + "/" + saved.result.total + "）"
+        : "已交卷 · " + answered + " 題";
+    } else if (status === "active") {
+      statusText = "作答中 " + answered + (total ? "/" + total : " 題");
+    } else {
+      statusText = part(id) ? "部分試題" : "未作答";
+    }
+    statusEl.append(dot, statusText);
+    row2.append(statusEl, element("span", "→", "tileArrow"));
+
+    tile.append(row1, row2);
+    list.append(tile);
+  }
+}
+
+function renderHistory() {
+  const history = $("previous");
+  history.replaceChildren();
+  const records = papers
+    .map(id => [id, loadSaved(id)])
+    .filter(([, s]) => s)
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0) || b[0].localeCompare(a[0]));
+
+  $("recordCount").textContent = String(records.length);
+  if (!records.length) {
+    history.append(element("p", "尚無作答紀錄。\n點擊左側試卷即可開始。", "empty"));
+    return;
+  }
+
+  for (const [id, saved] of records) {
+    const done = saved.stage === "done";
+    const answered = Object.keys(saved.answers || {}).length;
+    const total = saved.total || saved.result?.total;
+
+    const row = element("div", null, "historyItem");
+    const seal = element("span", levelOf(id), "gradeTag " + (done ? "done" : "active"));
+    const main = element("div", null, "recordMain");
+
+    const info = element("div", null, "recordInfo");
+    let detail;
+    if (done) {
+      detail = saved.result
+        ? "已交卷 · " + saved.result.accuracy + "%（" + saved.result.correct + "/" + saved.result.total + "）"
+        : "已交卷 · 已答 " + answered + " 題";
+    } else {
+      detail = "作答中 · " + answered + (total ? " / " + total : "") + " 題";
+    }
+    info.append(element("strong", label(id)), element("small", detail));
+
+    const actions = element("div", null, "recordActions");
+    const openBtn = button(done ? "成績" : "繼續", () => openPaper(id), "recordOpenBtn" + (done ? "" : " primary"));
+    openBtn.id = "resume-" + id;
+    openBtn.disabled = isOpening;
+    actions.append(openBtn);
+    if (!saved.questionKeys) {
+      const restart = button("重作", () => {
+        if (confirm("以新作答取代本卷的舊紀錄？")) openPaper(id, true);
+      }, "link");
+      restart.id = "restart-" + id;
+      actions.append(restart);
+    }
+    const remove = button("刪除", () => deleteRecord(id), "link linkDanger");
+    remove.id = "delete-" + id;
+    actions.append(remove);
+
+    main.append(info, actions);
+    row.append(seal, main);
+    history.append(row);
+  }
+}
+
+function home(selected) {
+  ticket++;
+  closeLightbox();
+  if (exam && session && activeTrack) savePosition();
+  setTrack(null);
+  exam = session = null;
+  lastPassageKey = null;
+  lastPassageScroll = 0;
+  if (releasePaper) releasePaper();
+  releasePaper = null;
+  $("notice").textContent = "";
+  review = false;
+  $("deskGrid").classList.remove("hasSplit");
+  $("question").classList.remove("splitMode");
+  $("desk").hidden = true;
+  $("home").hidden = false;
+  setOpeningState(false);
+  if (selected) selectedLevel = levelOf(selected);
+  renderSummaryPills();
+  renderLevelTabs();
+  renderPaperCards();
+  renderHistory();
+}
+
+async function deleteRecord(id) {
+  let release;
+  try {
+    release = await acquirePaper(id);
+    if ($("home").hidden) return;
+    if (!release) {
+      $("notice").textContent = "這份試卷正在其他分頁使用，請先返回選卷或關閉該分頁。";
+      return;
+    }
+    const name = levelOf(id) + " " + label(id);
+    if (!confirm("刪除「" + name + "」的作答紀錄？刪除後無法復原。")) return;
+    localStorage.removeItem(prefix + id);
+    renderSummaryPills();
+    renderLevelTabs();
+    renderPaperCards();
+    renderHistory();
+    $("historyHeading").focus({preventScroll: true});
+    $("notice").textContent = "已刪除「" + name + "」的作答紀錄。";
+  } catch {
+    $("notice").textContent = "刪除失敗，請確認瀏覽器允許存取作答紀錄。";
+  } finally {
+    if (release) release();
+  }
+}
+
+/* ==========================================================================
+   開啟試卷與考試流程控制
+   ========================================================================== */
+
+async function openPaper(id, fresh = false) {
+  const myTicket = ++ticket;
+  let acquired = null;
+  setOpeningState(true);
+  $("notice").textContent = "正在載入試卷 " + levelOf(id) + " " + label(id) + "…";
+  try {
+    const raw = await json("/api/paper/" + id);
+    const ref = part(id) && !raw.base.duration?.languageKnowledgeReading && referencePaper(id);
+    if (ref) raw.base.duration = (await json("/api/paper/" + ref)).base.duration;
+    const paper = normalize(id, raw);
+    const keys = await questionKeys(paper.items);
+    if (myTicket !== ticket) return;
+    if (!releasePaper || exam?.id !== id) {
+      acquired = await acquirePaper(id);
+      if (myTicket !== ticket) return;
+      if (!acquired) {
+        $("notice").textContent = "這份試卷已在其他分頁開啟。請先關閉該分頁或返回選卷，再繼續作答。";
+        return;
+      }
+    }
+    const record = fresh ? null : loadSaved(id);
+    if (record && !restoreRecord(record, keys, paper)) {
+      $("notice").textContent = "";
+      return;
+    }
+    if (acquired) {
+      if (releasePaper) releasePaper();
+      releasePaper = acquired;
+      acquired = null;
+    }
+    exam = paper;
+    lastPassageKey = null;
+    lastPassageScroll = 0;
+    const writtenMinutes = raw.base.duration?.languageKnowledgeReading;
+    session = record || {
+      stage: "practice", index: 0, answers: {}, deadline: null,
+      position: 0, track: null
+    };
+    session.questionKeys = keys;
+    if (session.stage === "practice" && writtenMinutes) {
+      session.stage = "written";
+      session.deadline = Date.now() + writtenMinutes * 60000;
+      if (session.index >= exam.listen) session.index = 0;
+    }
+    review = false;
+    $("notice").textContent = "";
+    $("home").hidden = true;
+    $("desk").hidden = false;
+    save();
+    render();
+    $("examTitle").focus({preventScroll: true});
+    window.scrollTo(0, 0);
+  } catch (err) {
+    $("notice").textContent = String(err);
+  } finally {
+    if (acquired) acquired();
+    if (myTicket === ticket) setOpeningState(false);
+  }
+}
+
+function bounds() {
+  if (session.stage === "written") return [0, exam.listen];
+  if (session.stage === "listening") return [exam.listen, exam.items.length];
+  return [0, exam.items.length];
+}
+
+// Some questions share an indivisible recording, including pairs on regular papers.
+function clipBounds() {
+  const {items} = exam;
+  const {audio} = items[session.index];
+  let first = session.index, end = first + 1;
+  while (first > exam.listen && items[first - 1].audio === audio) first--;
+  while (end < items.length && items[end].audio === audio) end++;
+  return [first, end];
+}
+
+function savePosition() {
+  if (!session || review || !activeTrack || session.stage === "done" || !$("player").readyState) return;
+  session.position = $("player").currentTime;
+  session.track = activeTrack;
+  save();
+}
+
+function setTrack(path, title = "") {
+  const src = path ? media(path) : "";
+  const locked = session?.stage === "listening";
+  const player = $("player");
+  player.controls = !locked;
+  player.hidden = locked;
+  $("playPause").hidden = !locked;
+  $("soundLabel").textContent = title;
+  $("advanceStatus").textContent = "";
+  if (src === activeTrack) return;
+  activeTrack = src;
+  player.pause();
+  player.removeAttribute("src");
+  $("sound").hidden = !src;
+  player.onloadedmetadata = null;
+  if (src) {
+    const pos = !review && session.track === src ? session.position : 0;
+    player.onloadedmetadata = () => { if (pos > 0 && pos < player.duration) player.currentTime = pos; };
+    player.src = src;
+  }
+  player.load();
+}
+
+function playClip() {
+  const src = activeTrack;
+  if (!src || session?.stage !== "listening" || session.advanceAt) return;
+  $("notice").textContent = "";
+  $("player").play().catch(err => {
+    if (src === activeTrack && err.name !== "AbortError")
+      $("notice").textContent = "音訊未能播放，請按播放鍵重試。";
+  });
+}
+
+function updatePlayback() {
+  $("playPause").textContent = $("player").paused ? "▶ 播放" : "❚❚ 暫停";
+  $("playPause").disabled = Boolean(session?.advanceAt);
+}
+
+function updateListeningCountdown() {
+  if (session?.stage !== "listening" || !session.advanceAt) return;
+  const [, end] = clipBounds();
+  const seconds = Math.ceil((session.advanceAt - Date.now()) / 1000);
+  if (seconds > 0) {
+    const message = seconds + (end === exam.items.length ? " 秒後交卷" : " 秒後進入下一題");
+    if ($("advanceStatus").textContent !== message) $("advanceStatus").textContent = message;
+    return;
+  }
+  session.advanceAt = null;
+  if (end === exam.items.length) return transition("done");
+  jump(end);
+  playClip();
+}
+
+function transition(stage) {
+  session.stage = stage;
+  session.deadline = stage === "listening" ? Date.now() + exam.base.duration.listening * 60000 : null;
+  session.index = stage === "done" ? 0 : exam.listen;
+  session.track = null;
+  session.position = 0;
+  session.advanceAt = null;
+  lastPassageKey = null;
+  lastPassageScroll = 0;
+  save();
+  render();
+  window.scrollTo(0, 0);
+}
+
+function expire() {
+  if (!session?.deadline || Date.now() < session.deadline) return false;
+  transition(session.stage === "written" ? "break" : "done");
+  return true;
+}
+
+function tick() {
+  if (!session || expire()) return;
+  showTime();
+  updateListeningCountdown();
+}
+
+function showTime() {
+  const clock = $("clock");
+  if (!session.deadline) {
+    clock.textContent = "";
+    clock.classList.remove("warn", "urgent");
+    return;
+  }
+  const sec = Math.max(0, Math.ceil((session.deadline - Date.now()) / 1000));
+  clock.textContent = "剩餘 " + Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+  clock.classList.toggle("urgent", sec <= 300);
+  clock.classList.toggle("warn", sec > 300 && sec <= 600);
+}
+
+function finishPhase() {
+  if (expire()) return;
+  const [lo, hi] = bounds();
+  const blank = exam.items.slice(lo, hi).filter((_, i) => session.answers[i + lo] == null).length;
+  const written = session.stage === "written";
+  if (confirm((blank ? "這一階段還有 " + blank + " 題未答。\n" : "") +
+      (written ? "結束筆試並鎖定答案，前往聽解？" : "確定交卷並查看成績？"))) {
+    transition(written ? "break" : "done");
+  }
+}
+
+function capturePassageScroll() {
+  const pane = $("question").querySelector(".passagePane");
+  if (pane) lastPassageScroll = pane.scrollTop;
+}
+
+function jump(i) {
+  if (expire()) return;
+  capturePassageScroll();
+  session.index = i;
+  save();
+  render();
+  $("question").querySelector("h2")?.focus({preventScroll: true});
+  window.scrollTo(0, 0);
+  const resp = $("question").querySelector(".responsePane");
+  if (resp) resp.scrollTop = 0;
+}
+
+/* ==========================================================================
+   題目渲染：單欄模式 & 長文讀解左右並排模式
+   ========================================================================== */
+
+function picture(path) {
+  const wrap = element("div", null, "figureWrap");
+  const img = element("img", null, "figure");
+  const src = media(path);
+  img.alt = "題目附圖（點擊可放大檢視）";
+  img.src = src;
+  img.tabIndex = 0;
+  img.setAttribute("role", "button");
+  img.onclick = () => openLightbox(src, "題目附圖");
+  img.onkeydown = e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openLightbox(src, "題目附圖");
+    }
+  };
+  wrap.append(img, element("span", "點擊圖片可放大檢視", "figureHint"));
+  return wrap;
+}
+
+function hasReadingPassage(item) {
+  if (item.subject === 4) return false;
+  return Boolean(item.group.reference || item.parents.some(p => p.title || p.image));
+}
+
+function passageIdentity(item) {
+  return JSON.stringify([
+    item.section,
+    item.group.reference || "",
+    item.parents.map(p => [p.title || "", p.image || ""])
+  ]);
+}
+
+function updateAnsweredCount() {
+  const [lo, hi] = bounds();
+  const total = hi - lo;
+  const answered = exam.items.slice(lo, hi).filter((_, i) => session.answers[lo + i] != null).length;
+  $("count").textContent = "已答 " + answered + " / " + total;
+  const pct = total ? Math.round(answered / total * 100) : 0;
+  $("progressFill").style.inlineSize = (session.stage === "done" && !review ? 100 : pct) + "%";
+}
+
+function explanationPanel(item, chosen) {
+  const panel = element("div", null, "explanation");
+  const head = element("div", null, "explanationHeader");
+  head.append(element("span", "AI 解析", "explanationTitle"));
+
+  if (item.subject === 4 && !item.subtitle) {
+    panel.append(head, element("p", "本題沒有逐字稿，需聽取音檔才能解釋。", "mutedText"));
+    return panel;
+  }
+  const request = {paper: exam.id, path: item.path, chosen: chosen ?? null};
+  const trigger = button("解釋這題", () => load(true));
+  const output = element("div", "", "explanationBody");
+  output.setAttribute("role", "status");
+  head.append(trigger);
+  panel.append(head, output);
+
+  async function load(generate) {
+    trigger.disabled = true;
+    output.textContent = generate ? "正在產生 AI 解析…" : "";
+    try {
+      const res = await fetch("/api/explanation", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({...request, generate})
+      });
+      if (!res.headers.get("Content-Type")?.includes("application/json"))
+        throw Error("無法載入解析服務，請重新啟動本機伺服器。");
+      const data = await res.json();
+      if (!res.ok) throw Error(data.error || "載入解析失敗。");
+      if (data.explanation) {
+        trigger.remove();
+        output.textContent = data.explanation;
+      }
+    } catch (err) {
+      output.textContent = err.message;
+      trigger.textContent = "重試解析";
+    } finally {
+      trigger.disabled = false;
+    }
+  }
+  load(false);
+  return panel;
+}
+
+function buildQuestionHeading(item, index) {
+  const head = element("div", null, "questionHead");
+  const h2 = element("h2");
+  h2.id = "question-" + index;
+  h2.tabIndex = -1;
+  h2.append(element("span", subjects[item.subject], "subjectBadge"), "第 " + (index + 1) + " 題");
+  if (item.group.questionType === 23) {
+    const blank = String(item.q.identity).match(/\*(\d+)$/);
+    if (blank) h2.append(element("span", "空格 " + blank[1], "blankPill"));
+  }
+  head.append(h2);
+  return head;
+}
+
+function buildChoicesAndReview(container, item, index) {
+  const choices = element("div", null, "choices");
+  if (item.options.every(option => String(option).length <= 10)) choices.classList.add("short");
+  const chosen = session.answers[index];
+
+  item.options.forEach((opt, i) => {
+    const b = button("", () => {
+      if (expire()) return;
+      session.answers[index] = i;
+      save();
+      for (const choice of choices.children) {
+        choice.classList.toggle("selected", choice === b);
+        choice.setAttribute("aria-pressed", String(choice === b));
+      }
+      const tile = $("tile-" + index);
+      if (tile) {
+        tile.classList.add("answered");
+        tile.setAttribute("aria-label", "第 " + (index + 1) + " 題，已答");
+      }
+      updateAnsweredCount();
+    }, "choice");
+    b.dataset.choiceIndex = String(i);
+    b.setAttribute("aria-pressed", String(chosen === i));
+    if (chosen === i) b.classList.add("selected");
+    const result = review && (i === item.answer ? "正解" : chosen === i ? "你的答案" : "");
+    if (result) b.classList.add(i === item.answer ? "correct" : "wrong");
+    b.append(element("b", String(i + 1)));
+    if (String(i + 1) !== String(opt)) b.append(japanese(opt));
+    if (result) b.append(element("small", result));
+    b.disabled = review;
+    choices.append(b);
+  });
+  container.append(choices);
+
+  if (review) {
+    let bannerText, bannerCls;
+    if (chosen == null) {
+      bannerText = "本題未作答　·　正確答案為選項 " + (item.answer + 1);
+      bannerCls = "reviewBanner isBlank";
+    } else if (chosen === item.answer) {
+      bannerText = "✓ 答對了　·　你的答案為選項 " + (chosen + 1);
+      bannerCls = "reviewBanner isCorrect";
+    } else {
+      bannerText = "× 答錯了　·　你選了選項 " + (chosen + 1) + "，正確答案為選項 " + (item.answer + 1);
+      bannerCls = "reviewBanner isWrong";
+    }
+    container.append(element("div", bannerText, bannerCls));
+
+    if (item.subtitle) {
+      const detail = element("details", null, "transcriptBox");
+      detail.append(element("summary", "展開聽力逐字稿"), japanese(item.subtitle));
+      container.append(detail);
+    }
+    container.append(explanationPanel(item, chosen));
+  }
+}
+
+function answerCard(box, index, showInstruction = true) {
+  const item = exam.items[index];
+  const block = element("div", null, "questionBlock");
+  block.append(buildQuestionHeading(item, index));
+  if (showInstruction && item.group.title) block.append(japanese(item.group.title, "instruction"));
+  if (item.group.reference) block.append(japanese(item.group.reference, "context"));
+  for (const parent of item.parents) {
+    if (parent.title) block.append(japanese(parent.title, "context"));
+    if (parent.image) block.append(picture(parent.image));
+  }
+  if (item.q.title) block.append(japanese(item.q.title, "promptStem"));
+  if (item.q.image) block.append(picture(item.q.image));
+  buildChoicesAndReview(block, item, index);
+  box.append(block);
+}
+
+function renderSplitQuestion(box, index) {
+  const item = exam.items[index];
+  const split = element("div", null, "questionSplit");
+
+  // 左欄：共用文章／讀解資料
+  const passagePane = element("section", null, "passagePane");
+  passagePane.setAttribute("aria-label", "閱讀文章與資料");
+  const pHead = element("div", null, "passageHeader");
+  pHead.append(element("span", item.subject === 3 ? "讀解本文・資料" : "共用文章・題目說明", "passageLabel"));
+  passagePane.append(pHead);
+
+  if (item.group.title) passagePane.append(japanese(item.group.title, "instruction"));
+  const body = element("div", null, "passageBody");
+  if (item.group.reference) body.append(japanese(item.group.reference, "context"));
+  for (const parent of item.parents) {
+    if (parent.title) body.append(japanese(parent.title, "context"));
+    if (parent.image) body.append(picture(parent.image));
+  }
+  passagePane.append(body);
+
+  // 右欄：當前小題與選項
+  const responsePane = element("section", null, "responsePane");
+  responsePane.setAttribute("aria-label", "題目作答區");
+  responsePane.append(buildQuestionHeading(item, index));
+  if (item.q.title) responsePane.append(japanese(item.q.title, "promptStem"));
+  if (item.q.image) responsePane.append(picture(item.q.image));
+  buildChoicesAndReview(responsePane, item, index);
+  navigation(responsePane);
+
+  split.append(passagePane, responsePane);
+  box.append(split);
+
+  // 同篇文章切換小題時保留左側閱讀捲軸位置
+  const key = passageIdentity(item);
+  if (key === lastPassageKey) {
+    passagePane.scrollTop = lastPassageScroll;
+  } else {
+    lastPassageKey = key;
+    lastPassageScroll = 0;
+  }
+}
+
+function navigation(container) {
+  const [lo, hi] = bounds();
+  const nav = element("div", null, "actions");
+  const prev = button("← 上一題", () => jump(session.index - 1));
+  prev.disabled = session.index === lo;
+  nav.append(prev);
+  if (session.index + 1 < hi) {
+    nav.append(button("下一題 →", () => jump(session.index + 1), "primary"));
+  }
+  if (review) {
+    nav.append(button("回成績總覽", () => { review = false; render(); }, "link"));
+  } else {
+    nav.append(button(session.stage === "written" ? "結束筆試 →" : "交卷看成績", finishPhase, "link"));
+  }
+  container.append(nav);
+
+  const hint = element("p", null, "shortcutHint");
+  hint.innerHTML = review
+    ? '快捷鍵：<kbd>←</kbd> <kbd>→</kbd> 切換題目'
+    : '快捷鍵：<kbd>1</kbd>–<kbd>4</kbd> 選答 · <kbd>←</kbd> <kbd>→</kbd> 切換題目';
+  container.append(hint);
+}
+
+/* ==========================================================================
+   成績通知書與中場休息畫面
+   ========================================================================== */
+
+function score(box) {
+  const stats = computeResult();
+  // 為舊紀錄補存摘要，讓首頁卡片也能顯示正確率
+  if (!session.result || session.result.accuracy !== stats.accuracy || session.result.correct !== stats.correct) {
+    session.result = stats;
+    save();
+  }
+  const wrong = stats.answered - stats.correct;
+  const blank = stats.total - stats.answered;
+
+  const sheet = element("div", null, "scoreSheet");
+  const header = element("div", null, "scoreHeader");
+  header.append(element("h2", "作答結果"));
+
+  // 圓環進度 SVG
+  const radius = 44;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - stats.accuracy / 100);
+  const ringWrap = element("div", null, "scoreRingWrap");
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 108 108");
+  svg.setAttribute("class", "scoreRingSvg");
+  svg.setAttribute("aria-hidden", "true");
+  const bg = document.createElementNS(ns, "circle");
+  bg.setAttribute("cx", "54"); bg.setAttribute("cy", "54"); bg.setAttribute("r", String(radius));
+  bg.setAttribute("class", "scoreRingBg");
+  const fg = document.createElementNS(ns, "circle");
+  fg.setAttribute("cx", "54"); fg.setAttribute("cy", "54"); fg.setAttribute("r", String(radius));
+  fg.setAttribute("class", "scoreRingFg" + (stats.accuracy >= 70 ? " high" : ""));
+  fg.setAttribute("stroke-dasharray", circumference.toFixed(1));
+  fg.setAttribute("stroke-dashoffset", offset.toFixed(1));
+  svg.append(bg, fg);
+  const ringCenter = element("div", null, "scoreRingCenter");
+  ringCenter.append(element("span", stats.accuracy + "%", "scorePct"), element("span", "正確率", "scorePctLabel"));
+  ringWrap.append(svg, ringCenter);
+
+  const numbers = element("div", null, "scoreNumbers");
+  const big = element("div", String(stats.correct), "scoreBig");
+  big.append(element("small", " / " + stats.total + " 題答對"));
+  const statRow = element("div", null, "scoreStats");
+  const makeChip = (dotCls, labelText) => {
+    const span = element("span", null, "statChip");
+    span.append(element("span", null, "statDot " + dotCls), labelText);
+    return span;
+  };
+  statRow.append(
+    makeChip("hit", "答對 " + stats.correct + " 題"),
+    makeChip("miss", "答錯 " + wrong + " 題"),
+    makeChip("blank", "未答 " + blank + " 題")
+  );
+  numbers.append(big, statRow);
+
+  const hero = element("div", null, "scoreHero");
+  hero.append(ringWrap, numbers);
+
+  const subjectList = element("div", null, "subjectList");
+  for (const [s, name] of subjects.entries()) {
+    const rows = exam.items.map((q, i) => [q, i]).filter(([q]) => q.subject === s);
+    if (!rows.length) continue;
+    const hits = rows.filter(([q, i]) => q.answer === session.answers[i]).length;
+    const pct = Math.round(hits / rows.length * 100);
+    const row = element("div", null, "subjectRow");
+    const track = element("div", null, "subjectBarTrack");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-label", name + "答對比例");
+    track.setAttribute("aria-valuenow", String(hits));
+    track.setAttribute("aria-valuemax", String(rows.length));
+    const fill = element("div", null, "subjectBarFill" + (pct >= 70 ? " high" : ""));
+    fill.style.inlineSize = pct + "%";
+    track.append(fill);
+    row.append(
+      element("strong", name),
+      track,
+      element("span", hits + " / " + rows.length + "（" + pct + "%）", "subjectNums")
+    );
+    subjectList.append(row);
+  }
+
+  const actions = element("div", null, "actions");
+  actions.append(
+    button("逐題檢討 →", () => { review = true; jump(0); }, "primary"),
+    button("重新作答", () => { if (confirm("以新作答取代本卷紀錄？")) openPaper(exam.id, true); })
+  );
+
+  sheet.append(header, hero, subjectList, actions);
+  box.append(sheet);
+}
+
+function renderBreak(box) {
+  const card = element("div", null, "breakCard");
+  card.append(
+    element("h2", "準備開始聽解"),
+    element("p", "筆試階段已結束並鎖定答案。點擊下方按鈕後將開始聽解計時並播放第一段錄音。")
+  );
+  const list = element("div", null, "breakChecklist");
+  list.append(
+    element("span", "• 請確認喇叭或耳機音量適中"),
+    element("span", "• 聽解作答時限：" + exam.base.duration.listening + " 分鐘"),
+    element("span", "• 每段錄音播畢後提供 5 秒作答緩衝，倒數結束自動進入下一題")
+  );
+  card.append(
+    list,
+    button("開始聽解 →", () => {
+      transition("listening");
+      playClip();
+    }, "primary")
+  );
+  box.append(card);
+}
+
+/* ==========================================================================
+   主畫面渲染函式
+   ========================================================================== */
+
+function renderLegend() {
+  const legend = $("sheetLegend");
+  legend.replaceChildren();
+  const makeItem = (cls, text) => {
+    const span = element("span", null, "legendItem");
+    span.append(element("span", null, "legendDot" + (cls ? " " + cls : "")), text);
+    return span;
+  };
+  if (review) {
+    legend.append(makeItem("correct", "答對"), makeItem("wrong", "答錯"), makeItem("", "未答"));
+  } else {
+    legend.append(makeItem("answered", "已答"), makeItem("", "未答"));
+  }
+}
+
+function render() {
+  if (expire()) return;
+  closeLightbox();
+  const box = $("question"), map = $("map"), grid = $("deskGrid");
+  box.replaceChildren();
+  map.replaceChildren();
+  box.classList.remove("splitMode");
+  grid.classList.remove("hasSplit");
+
+  $("examLevelBadge").textContent = levelOf(exam.id);
+  $("examTitle").textContent = label(exam.id);
+  const stage = session.stage;
+  const variant = part(exam.id);
+  $("phaseInfo").textContent = ({
+    written: variant ? "筆試 · 語彙／文法" : "筆試 · 語彙／文法／讀解",
+    break: "筆試已結束",
+    listening: "聽解測驗中",
+    practice: "部分練習（不限時）",
+    done: review ? "逐題檢討" : "成績總覽"
+  })[stage];
+
+  const item = exam.items[session.index];
+  let track = null;
+  const listening = stage === "listening";
+  const [first, end] = listening ? clipBounds() : [session.index, session.index + 1];
+  if (listening || review || stage === "practice") track = item.audio;
+  setTrack(track, end - first > 1 ? "第 " + (first + 1) + "～" + end + " 題共用聽力" : variant ? "大題聽力" : "本題聽力");
+  updatePlayback();
+  showTime();
+
+  const showMap = stage !== "break" && (stage !== "done" || review);
+  $("answerSheet").hidden = !showMap;
+
+  if (stage === "done" && !review) {
+    $("progressFill").style.inlineSize = "100%";
+    return score(box);
+  }
+  if (stage === "break") {
+    $("progressFill").style.inlineSize = "100%";
+    return renderBreak(box);
+  }
+
+  // 長文讀解 / 共用文章 -> 左右並排模式；一般題目 / 聽解 -> 單欄紙卷模式
+  const useSplit = !listening && end - first === 1 && hasReadingPassage(item);
+  if (useSplit) {
+    box.classList.add("splitMode");
+    grid.classList.add("hasSplit");
+    renderSplitQuestion(box, first);
+  } else {
+    lastPassageKey = null;
+    lastPassageScroll = 0;
+    const wrap = element("div", null, "singleWrap");
+    for (let i = first; i < end; i++) answerCard(wrap, i, i === first);
+    if (!listening) navigation(wrap);
+    box.append(wrap);
+  }
+
+  const [lo, hi] = bounds();
+  updateAnsweredCount();
+  renderLegend();
+
+  let subject = null, tiles;
+  for (let i = lo; i < hi; i++) {
+    if (subject !== exam.items[i].subject) {
+      subject = exam.items[i].subject;
+      tiles = element("div", null, "tiles");
+      map.append(element("p", subjects[subject], "mapLabel"), tiles);
+    }
+    const tile = button(String(i + 1), () => {
+      if (smallScreen.matches) $("answerSheet").open = false;
+      if (listening) $("question-" + i)?.scrollIntoView({block: "start"});
+      else jump(i);
+    }, "tile");
+    tile.id = "tile-" + i;
+    tile.disabled = listening && (i < first || i >= end);
+    const answer = session.answers[i];
+    if (answer != null && review) {
+      const correct = answer === exam.items[i].answer;
+      tile.classList.add(correct ? "correct" : "wrong");
+      tile.title = correct ? "答對" : "答錯";
+    } else if (answer != null) {
+      tile.classList.add("answered");
+    } else if (review) {
+      tile.title = "未作答";
+    }
+    tile.setAttribute("aria-label", "第 " + (i + 1) + " 題，" + (tile.title || (answer == null ? "未作答" : "已答")));
+    if (i >= first && i < end) {
+      tile.classList.add("current");
+      tile.setAttribute("aria-current", "step");
+    }
+    tiles.append(tile);
+  }
+  updateListeningCountdown();
+}
+
+/* ==========================================================================
+   事件綁定與初始化
+   ========================================================================== */
+
+const smallScreen = matchMedia("(max-width: 780px)");
+$("answerSheet").open = !smallScreen.matches;
+smallScreen.addEventListener("change", () => { $("answerSheet").open = !smallScreen.matches; });
+
+try { applyFont(localStorage.getItem(fontKey) || "md"); }
+catch { applyFont("md"); }
+
+for (const btn of document.querySelectorAll(".fontBtn")) {
+  btn.onclick = () => applyFont(btn.dataset.font);
+}
+
+$("lightboxClose").onclick = closeLightbox;
+$("lightbox").onclick = e => {
+  if (e.target === $("lightbox")) closeLightbox();
+};
+
+window.addEventListener("storage", event => {
+  if (event.storageArea === localStorage && event.key?.startsWith(prefix) && !$("home").hidden) {
+    const focused = document.activeElement;
+    const wasPaper = $("paperList").contains(focused);
+    const wasRecord = $("previous").contains(focused);
+    renderSummaryPills();
+    renderPaperCards();
+    renderHistory();
+    if (wasPaper || wasRecord) {
+      const fallback = wasPaper ? $("statusFilters").querySelector(".active") : $("historyHeading");
+      ($(focused.id) || fallback).focus({preventScroll: true});
+    }
+  }
+});
+
+$("homeBtn").onclick = () => {
+  const prevId = exam?.id;
+  home(prevId);
+  if (prevId) {
+    const card = $("paperList").querySelector('[data-paper-id="' + prevId + '"]');
+    card?.focus({preventScroll: true});
+  }
+};
+
+$("levels").onchange = () => {
+  const checked = $("levels").querySelector("input:checked");
+  if (!checked) return;
+  selectedLevel = checked.value;
+  renderPaperCards();
+};
+
+$("statusFilters").onclick = e => {
+  const btn = e.target.closest(".filterBtn");
+  if (!btn) return;
+  statusFilter = btn.dataset.filter;
+  renderPaperCards();
+};
+
+$("playPause").onclick = () => {
+  if (expire()) return;
+  if ($("player").paused) playClip();
+  else $("player").pause();
+};
+
+$("player").onplay = updatePlayback;
+$("player").onpause = () => { updatePlayback(); savePosition(); };
+$("player").onended = () => {
+  if (session?.stage !== "listening" || !$("player").ended || session.advanceAt || expire()) return;
+  session.advanceAt = Date.now() + 5000;
+  save();
+  updatePlayback();
+  updateListeningCountdown();
+};
+$("player").ontimeupdate = () => {
+  if (session && Math.abs($("player").currentTime - session.position) >= 3) savePosition();
+};
+
+// 鍵盤快捷鍵（作答與檢討時有效，不干擾輸入元件或聽解鎖定流程）
+window.addEventListener("keydown", e => {
+  if ($("desk").hidden || !exam || !session) return;
+  if ($("lightbox").open) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (e.defaultPrevented || tag === "AUDIO" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+  const stage = session.stage;
+  if (stage === "break" || (stage === "done" && !review)) return;
+
+  if (stage !== "listening") {
+    const [lo, hi] = bounds();
+    if (e.key === "ArrowLeft" && session.index > lo) {
+      e.preventDefault();
+      jump(session.index - 1);
+      return;
+    }
+    if (e.key === "ArrowRight" && session.index + 1 < hi) {
+      e.preventDefault();
+      jump(session.index + 1);
+      return;
+    }
+  }
+
+  if (!review && /^[1-4]$/.test(e.key)) {
+    const blocks = $("question").querySelectorAll(".choices");
+    if (blocks.length === 1) {
+      const idx = Number(e.key) - 1;
+      const choiceBtn = blocks[0].querySelector('[data-choice-index="' + idx + '"]');
+      if (choiceBtn && !choiceBtn.disabled) {
+        e.preventDefault();
+        choiceBtn.click();
+      }
+    }
+  }
+});
+
+window.addEventListener("pagehide", () => {
+  if (exam) home(exam.id);
+});
+
+setInterval(tick, 500);
+
+json("/api/papers").then(ids => {
+  if (!ids.length) throw Error("題庫中找不到試卷");
+  papers = ids;
+  $("notice").textContent = "";
+  home(ids.includes("2024-07_N3") ? "2024-07_N3" : ids[0]);
+}).catch(err => {
+  $("notice").textContent = String(err);
+});
