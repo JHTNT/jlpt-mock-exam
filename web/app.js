@@ -1074,25 +1074,31 @@ function groupSummary(rows) {
   const {answered, totalTimeMs, ...stats} = exportSummary(rows);
   return stats;
 }
+function exportQuestionMaterial(item) {
+  return {
+    subject: subjects[item.subject], questionType: item.group.questionType, identity: item.q.identity ?? null,
+    instruction: cleanMarkup(item.group.title) || null,
+    passage: cleanMarkup([item.group.reference, ...item.parents.map(p => p.title)].filter(Boolean).join("\n\n")) || null,
+    prompt: cleanMarkup(item.q.title) || null,
+    options: item.options.map((opt, j) => ({index: j + 1, text: cleanMarkup(opt)})),
+    correctChoice: item.answer + 1, transcript: cleanMarkup(item.subtitle) || null,
+    images: [item.group, ...item.parents, item.q].map(n => n.image).filter(Boolean)
+  };
+}
 function buildPaperExportData(paper, record) {
   if (record?.stage !== "done") throw Error("只能匯出已交卷的作答紀錄。");
   const timingRecorded = Boolean(record.timingEnabled);
   const questions = paper.items.map((item, i) => {
     const ans = record.answers?.[i];
     const {status, timeMs} = questionResult(record, item, i);
-    const options = item.options.map((opt, j) => ({index: j + 1, text: cleanMarkup(opt)}));
+    const material = exportQuestionMaterial(item);
     const userChoice = ans == null || ans === UNKNOWN_CHOICE ? ans ?? null : ans + 1;
     return {
-      number: i + 1, subject: subjects[item.subject], questionType: item.group.questionType,
-      identity: item.q.identity ?? null, path: item.path.map(n => n + 1),
+      ...material, number: i + 1, path: item.path.map(n => n + 1),
       status, statusLabel: statusLabels[status], userChoice,
       userChoiceLabel: typeof userChoice === "number" ? String(userChoice) : statusLabels[status],
-      userChoiceText: ans === UNKNOWN_CHOICE ? "不會" : options[ans]?.text ?? null,
-      correctChoice: item.answer + 1, correctChoiceText: options[item.answer]?.text ?? "",
-      timeMs, timeSec: seconds(timeMs), instruction: cleanMarkup(item.group.title) || null,
-      passage: cleanMarkup([item.group.reference, ...item.parents.map(p => p.title)].filter(Boolean).join("\n\n")) || null,
-      prompt: cleanMarkup(item.q.title) || null, options, transcript: cleanMarkup(item.subtitle) || null,
-      images: [item.group, ...item.parents, item.q].map(n => n.image).filter(Boolean)
+      userChoiceText: ans === UNKNOWN_CHOICE ? "不會" : material.options[ans]?.text ?? null,
+      correctChoiceText: material.options[item.answer]?.text ?? "", timeMs, timeSec: seconds(timeMs)
     };
   });
   const summary = exportSummary(questions);
@@ -1118,12 +1124,13 @@ function exportPayload(records, multi) {
     papers: records};
 }
 
+async function loadKeyedPaper(id) {
+  const paper = normalize(id, await json("/api/paper/" + id));
+  return {paper, keys: await questionKeys(paper.items)};
+}
 async function loadPaperForExport(id) {
   if (!exportPaperCache.has(id)) {
-    const pending = json("/api/paper/" + id).then(async raw => {
-      const paper = normalize(id, raw);
-      return {paper, keys: await questionKeys(paper.items)};
-    });
+    const pending = loadKeyedPaper(id);
     exportPaperCache.set(id, pending);
     try { return await pending; }
     catch (err) { exportPaperCache.delete(id); throw err; }
@@ -1140,6 +1147,123 @@ async function historyExport(ids, multi) {
   });
   return exportPayload(records, multi);
 }
+
+// Version 1.0 exports contain the displayed question material, but no local question hashes.
+function materialSignature(q) {
+  return JSON.stringify([q.subject, q.questionType, q.identity, q.instruction, q.passage, q.prompt,
+    q.options.map(opt => [opt.index, opt.text]), q.correctChoice, q.transcript, q.images]);
+}
+
+async function importPaperRecord(source) {
+  const id = source.paperId;
+  const {paper, keys} = await loadKeyedPaper(id);
+  const updatedAt = source.completedAt === null ? null : Date.parse(source.completedAt);
+  if (!["exam", "practice"].includes(source.mode) || typeof source.timingRecorded !== "boolean" ||
+      (source.completedAt !== null && (typeof source.completedAt !== "string" || !Number.isFinite(updatedAt)))) {
+    throw Error(id + " 的作答模式、耗時標記或交卷時間無效。");
+  }
+  if (!Array.isArray(source.questions) || source.questions.length !== paper.items.length) {
+    throw Error(id + " 的題數與本機題庫不符，請確認試卷版本。");
+  }
+  const candidates = new Map();
+  for (const [i, item] of paper.items.entries()) {
+    const signature = materialSignature(exportQuestionMaterial(item));
+    if (!candidates.has(signature)) candidates.set(signature, []);
+    candidates.get(signature).push(i);
+  }
+  const record = {stage: "done", index: 0, mode: source.mode, updatedAt, total: paper.items.length,
+    answers: {}, questionKeys: keys, timingEnabled: source.timingRecorded, questionTimes: {}};
+  const matched = new Set();
+  for (const [row, q] of source.questions.entries()) {
+    const where = id + " 第 " + (row + 1) + " 題";
+    if (!Array.isArray(q?.options) || !q.options.every(opt => opt && typeof opt.text === "string")) {
+      throw Error(where + " 的選項格式無效。");
+    }
+    const indices = candidates.get(materialSignature(q)) || [];
+    const index = indices.length === 1 ? indices[0] : indices.find(i =>
+      JSON.stringify(paper.items[i].path.map(n => n + 1)) === JSON.stringify(q.path));
+    if (index === undefined || matched.has(index)) throw Error(where + " 重複或與本機題庫不符。");
+    matched.add(index);
+    const choice = q.userChoice;
+    if (Number.isInteger(choice) && choice >= 1 && choice <= q.options.length) record.answers[index] = choice - 1;
+    else if (choice === UNKNOWN_CHOICE && source.mode === "practice") record.answers[index] = UNKNOWN_CHOICE;
+    else if (choice !== null) throw Error(where + " 的作答選項無效。");
+    if (q.status !== answerStatus(record.answers[index], paper.items[index].answer)) throw Error(where + " 的作答狀態不符。");
+    if (q.timeMs !== null) {
+      if (!record.timingEnabled || !Number.isSafeInteger(q.timeMs) || q.timeMs < 0) throw Error(where + " 的耗時無效。");
+      record.questionTimes[index] = q.timeMs;
+    }
+  }
+  record.result = computeResult(paper, record);
+  return JSON.stringify(record);
+}
+
+async function importRecords(file) {
+  const text = await file.text();
+  let data;
+  try { data = JSON.parse(text); }
+  catch { throw Error("無法讀取 JSON，請選擇從作答紀錄下載的檔案。"); }
+  if (data?.schemaVersion !== "1.0") throw Error("不支援此檔案格式，請選擇單卷或彙整作答紀錄 JSON。");
+  const sources = data.exportType === "single_paper" ? [data.paper] : data.exportType === "multi_paper" ? data.papers : null;
+  if (!Array.isArray(sources) || !sources.length) throw Error("檔案中沒有可還原的試卷。");
+
+  const prepared = new Map();
+  for (const source of sources) {
+    const id = source?.paperId;
+    if (!papers.includes(id)) throw Error("本機題庫找不到試卷 " + (id || "（缺少試卷編號）") + "。");
+    if (prepared.has(id)) throw Error("檔案中有重複的試卷 " + id + "。");
+    prepared.set(id, await importPaperRecord(source));
+  }
+
+  const releases = [], originals = new Map(), written = [];
+  try {
+    for (const id of prepared.keys()) {
+      const release = await acquirePaper(id);
+      if (!release) throw Error(id + " 正在作答或使用中，請先返回選卷後再還原。");
+      releases.push(release);
+      originals.set(id, localStorage.getItem(prefix + id));
+    }
+    if ($("home").hidden || isOpening) throw Error("請返回選卷頁後再還原。");
+    const conflicts = [...originals].filter(([, value]) => value !== null).map(([id]) => id);
+    if (conflicts.length && !confirm("以下試卷已有本機進度或成績，還原將取代這些紀錄。\n" +
+        conflicts.join("、") + "\n確定還原這份檔案嗎？")) return "已取消還原。";
+    try {
+      for (const [id, value] of prepared) {
+        localStorage.setItem(prefix + id, value);
+        written.push(id);
+      }
+    } catch {
+      for (const id of written.reverse()) {
+        const original = originals.get(id);
+        if (original === null) localStorage.removeItem(prefix + id);
+        else localStorage.setItem(prefix + id, original);
+      }
+      throw Error("無法儲存作答紀錄，請確認瀏覽器的儲存權限與可用空間。");
+    }
+    for (const id of prepared.keys()) exportPaperCache.delete(id);
+    renderSummaryPills();
+    renderLevelTabs();
+    renderPaperCards();
+    renderHistory();
+    return "已還原 " + prepared.size + " 份已交卷紀錄。";
+  } finally {
+    for (const release of releases) release();
+  }
+}
+
+$("importRecords").onclick = () => $("recordFile").click();
+$("recordFile").onchange = async event => {
+  const input = event.currentTarget;
+  const file = input.files[0];
+  if (!file) return;
+  input.value = "";
+  const trigger = $("importRecords");
+  trigger.disabled = true;
+  $("notice").textContent = "正在核對試卷與作答紀錄…";
+  try { $("notice").textContent = await importRecords(file); }
+  catch (err) { $("notice").textContent = err.message; }
+  finally { trigger.disabled = false; }
+};
 
 const analysisPrompt = "請用繁體中文分析這份 JLPT 作答紀錄，引用題號與日文線索，指出優先複習的題型與練習方法。\n" +
   "「答錯」是選錯選項，「不會」是主動放棄猜題，「未答」是留白。請一併比較答對題與各題耗時。" +
