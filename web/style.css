@@ -1048,11 +1048,16 @@ button:disabled {
   font-weight: 600;
 }
 
-.modeBadge {
+.timePill, .modeBadge {
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 600;
+}
+.timePill {
+  margin-inline-start: auto;
+  color: var(--ink-2);
+  background: var(--subtle);
 }
 
 .questionBlock + .questionBlock {
@@ -1717,6 +1722,12 @@ button:disabled {
   font-size: 0.84rem;
   color: var(--ink-2);
 }
+.scoreTiming, .subjectTiming {
+  color: var(--ink-2);
+  font-size: 0.82rem;
+}
+.scoreTiming { margin-block: 8px 0; }
+.subjectTiming { grid-column: 1 / -1; }
 
 /* ==========================================================================
    附圖放大檢視視窗 (Lightbox)

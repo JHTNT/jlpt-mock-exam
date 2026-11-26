@@ -10,6 +10,7 @@ const modeLabel = mode => mode === "practice" ? "練習模式" : "模擬考";
 let papers = [], exam, session, review = false, activeTrack = "", ticket = 0;
 let releasePaper = null;
 let selectedMode = "exam";
+let activeTiming = {indices: [], startedAt: null};
 let selectedLevel = null;
 let statusFilter = "all";
 let isOpening = false;
@@ -82,19 +83,78 @@ function loadSaved(id) {
   try { return JSON.parse(localStorage.getItem(prefix + id)); }
   catch { return null; }
 }
-function computeResult() {
-  if (!exam || !session) return null;
-  const total = exam.items.length;
-  const answered = Object.keys(session.answers || {}).length;
-  const correct = exam.items.filter((q, i) => session.answers[i] === q.answer).length;
-  const unknown = Object.values(session.answers || {}).filter(answer => answer === UNKNOWN_CHOICE).length;
-  return {total, answered, correct, unknown, wrong: answered - correct - unknown, blank: total - answered,
-    accuracy: total ? Math.round(correct / total * 100) : 0};
+function answerStatus(chosen, answer) {
+  if (chosen == null) return "blank";
+  if (chosen === UNKNOWN_CHOICE) return "unknown";
+  return chosen === answer ? "correct" : "wrong";
+}
+function questionResult(record, item, index) {
+  return {status: answerStatus(record.answers?.[index], item.answer),
+    timeMs: record.timingEnabled ? record.questionTimes?.[index] ?? null : null};
+}
+function summarizeQuestions(questions) {
+  const total = questions.length;
+  const counts = {correct: 0, wrong: 0, unknown: 0, blank: 0};
+  let measured = 0, ms = 0;
+  for (const q of questions) {
+    counts[q.status]++;
+    if (q.timeMs != null) {
+      ms += q.timeMs;
+      measured++;
+    }
+  }
+  return {total, answered: total - counts.blank, ...counts,
+    accuracyPct: total ? Math.round(counts.correct / total * 100) : 0,
+    totalTimeMs: measured ? ms : null, avgTimeMs: measured ? ms / measured : null};
+}
+function computeResult(paper = exam, record = session) {
+  if (!paper || !record) return null;
+  const rows = paper.items.map((item, i) => questionResult(record, item, i));
+  const {accuracyPct, ...stats} = summarizeQuestions(rows);
+  return {...stats, accuracy: accuracyPct};
+}
+function isQuestionTimingActive() {
+  return Boolean(exam && session && releasePaper && !$("desk").hidden && !review &&
+    ["written", "listening", "practice"].includes(session.stage) && document.visibilityState !== "hidden");
+}
+function currentTimedIndices() {
+  if (!isQuestionTimingActive()) return [];
+  if (session.stage !== "listening") return [session.index];
+  const [first, end] = clipBounds();
+  return Array.from({length: end - first}, (_, i) => first + i);
+}
+function syncQuestionTimer(now = Date.now()) {
+  const indices = currentTimedIndices();
+  activeTiming = {indices, startedAt: indices.length ? now : null};
+}
+function flushQuestionTime(now = Date.now()) {
+  const {indices, startedAt} = activeTiming;
+  if (session && startedAt != null && indices.length) {
+    const end = typeof session.deadline === "number" ? Math.min(now, session.deadline) : now;
+    const share = Math.round(Math.max(0, end - startedAt) / indices.length);
+    if (share) {
+      session.questionTimes ||= {};
+      session.timingEnabled = true;
+      for (const i of indices) session.questionTimes[i] = (session.questionTimes[i] || 0) + share;
+    }
+  }
+  activeTiming = {indices: [], startedAt: null};
+}
+function formatDuration(ms) {
+  if (ms == null) return "未記錄";
+  const sec = Math.round(ms / 1000);
+  if (ms > 0 && sec === 0) return "< 1 秒";
+  if (sec < 60) return sec + " 秒";
+  if (sec < 3600) return Math.floor(sec / 60) + " 分 " + String(sec % 60).padStart(2, "0") + " 秒";
+  return Math.floor(sec / 3600) + " 時 " + String(Math.floor(sec % 3600 / 60)).padStart(2, "0") + " 分";
 }
 function save() {
   if (!releasePaper || !exam || !session) return;
+  const now = Date.now();
+  flushQuestionTime(now);
+  syncQuestionTimer(now);
   session.total = exam.items.length;
-  session.updatedAt = Date.now();
+  if (session.stage !== "done") session.updatedAt = now;
   if (session.stage === "done") session.result = computeResult();
   try { localStorage.setItem(prefix + exam.id, JSON.stringify(session)); }
   catch { $("notice").textContent = "瀏覽器無法儲存進度，請保持此頁開啟。"; }
@@ -145,26 +205,37 @@ async function questionKeys(items) {
     return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
   }));
 }
+function remapEntries(values, oldKeys, indices) {
+  const aligned = {};
+  for (const [old, value] of Object.entries(values || {})) {
+    const index = indices.get(oldKeys[old]);
+    if (index !== undefined) aligned[index] = value;
+  }
+  return aligned;
+}
+function alignRecord(record, keys, paper) {
+  if (!record.questionKeys || (record.questionKeys.length === keys.length &&
+    record.questionKeys.every((key, i) => key === keys[i]))) return record;
+  const indices = new Map(keys.map((key, i) => [key, i]));
+  const aligned = {...record, answers: remapEntries(record.answers, record.questionKeys, indices)};
+  if (record.questionTimes) aligned.questionTimes = remapEntries(record.questionTimes, record.questionKeys, indices);
+  const index = indices.get(record.questionKeys[record.index]);
+  if (index === undefined) {
+    aligned.index = ["listening", "break"].includes(record.stage) ? paper.listen : 0;
+    Object.assign(aligned, {track: null, position: 0, advanceAt: null});
+  } else aligned.index = index;
+  aligned.questionKeys = keys;
+  return aligned;
+}
 function restoreRecord(record, keys, paper) {
+  const name = levelOf(paper.id) + " " + label(paper.id);
   if (!record.questionKeys) {
-    if (!confirm("舊紀錄只有題號。請確認這份題庫和上次作答的題目、順序相同，再沿用答案。取消會保留紀錄並返回選卷。")) return false;
-  } else if (record.questionKeys.some((key, i) => key !== keys[i]) || record.questionKeys.length !== keys.length) {
-    const indices = new Map(keys.map((key, i) => [key, i]));
-    const answers = {};
-    for (const [old, choice] of Object.entries(record.answers)) {
-      const index = indices.get(record.questionKeys[old]);
-      if (index !== undefined) answers[index] = choice;
-    }
-    const lost = Object.keys(record.answers).length - Object.keys(answers).length;
-    if (lost && !confirm("題庫已變更，有 " + lost + " 題已答題目已修改或移除。要只沿用其餘答案嗎？取消會保留原紀錄。")) return false;
-    record.answers = answers;
-    const index = indices.get(record.questionKeys[record.index]);
-    if (index === undefined) {
-      record.index = record.stage === "listening" || record.stage === "break" ? paper.listen : 0;
-      record.track = null;
-      record.position = 0;
-      record.advanceAt = null;
-    } else record.index = index;
+    if (!confirm(name + " 的舊紀錄只有題號。請確認題目與順序和上次作答相同，再沿用答案。")) return false;
+  } else {
+    const aligned = alignRecord(record, keys, paper);
+    const lost = Object.keys(record.answers).length - Object.keys(aligned.answers).length;
+    if (lost && !confirm(name + " 有 " + lost + " 題已答題目已修改或移除。要只沿用其餘答案嗎？")) return false;
+    Object.assign(record, aligned);
   }
   if (record.mode !== "practice") record.mode = "exam";
   return true;
@@ -385,6 +456,8 @@ function home(selected) {
   ticket++;
   closeLightbox();
   if (exam && session && activeTrack) savePosition();
+  if (exam && session && session.stage !== "done") save();
+  activeTiming = {indices: [], startedAt: null};
   setTrack(null);
   exam = session = null;
   lastPassageKey = null;
@@ -473,8 +546,13 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
     const writtenMinutes = raw.base.duration?.languageKnowledgeReading;
     session = record || {
       mode: mode === "practice" ? "practice" : "exam", stage: "practice", index: 0, answers: {},
-      deadline: null, position: 0, track: null, advanceAt: null
+      deadline: null, position: 0, track: null, advanceAt: null,
+      questionTimes: Object.fromEntries(paper.items.map((_, i) => [i, 0]))
     };
+    if (session.stage !== "done") {
+      session.questionTimes ||= {};
+      session.timingEnabled = true;
+    }
     session.questionKeys = keys;
     if (session.stage === "practice" && writtenMinutes) {
       session.stage = "written";
@@ -487,6 +565,7 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
     $("desk").hidden = false;
     save();
     render();
+    syncQuestionTimer();
     $("examTitle").focus({preventScroll: true});
     window.scrollTo(0, 0);
   } catch (err) {
@@ -574,7 +653,9 @@ function updateListeningCountdown() {
 }
 
 function transition(stage) {
+  flushQuestionTime();
   session.stage = stage;
+  if (stage === "done") session.updatedAt = Date.now();
   session.deadline = stage === "listening" ? Date.now() + exam.base.duration.listening * 60000 : null;
   session.index = stage === "done" ? 0 : exam.listen;
   session.track = null;
@@ -584,11 +665,13 @@ function transition(stage) {
   lastPassageScroll = 0;
   save();
   render();
+  syncQuestionTimer();
   window.scrollTo(0, 0);
 }
 
 function expire() {
   if (!session?.deadline || Date.now() < session.deadline) return false;
+  flushQuestionTime(session.deadline);
   transition(session.stage === "written" ? "break" : "done");
   return true;
 }
@@ -633,9 +716,11 @@ function capturePassageScroll() {
 function jump(i) {
   if (expire()) return;
   capturePassageScroll();
+  flushQuestionTime();
   session.index = i;
   save();
   render();
+  syncQuestionTimer();
   $("question").querySelector("h2")?.focus({preventScroll: true});
   window.scrollTo(0, 0);
   const resp = $("question").querySelector(".responsePane");
@@ -742,6 +827,8 @@ function buildQuestionHeading(item, index) {
     if (blank) h2.append(element("span", "空格 " + blank[1], "blankPill"));
   }
   head.append(h2);
+  if (review && session.stage === "done" && session.timingEnabled)
+    head.append(element("span", "耗時 " + formatDuration(session.questionTimes?.[index]), "timePill"));
   return head;
 }
 
@@ -948,16 +1035,17 @@ function score(box) {
   if (session.mode === "practice" || stats.unknown) statRow.append(makeChip("unsure", "不會 " + stats.unknown + " 題"));
   statRow.append(makeChip("blank", "未答 " + stats.blank + " 題"));
   numbers.append(big, statRow);
+  if (session.timingEnabled) numbers.append(element("p", "總作答時間 " + formatDuration(stats.totalTimeMs) +
+    " · 平均每題 " + formatDuration(stats.avgTimeMs), "scoreTiming"));
 
   const hero = element("div", null, "scoreHero");
   hero.append(ringWrap, numbers);
 
   const subjectList = element("div", null, "subjectList");
   for (const [s, name] of subjects.entries()) {
-    const rows = exam.items.map((q, i) => [q, i]).filter(([q]) => q.subject === s);
+    const rows = exam.items.flatMap((item, i) => item.subject === s ? [questionResult(session, item, i)] : []);
     if (!rows.length) continue;
-    const hits = rows.filter(([q, i]) => q.answer === session.answers[i]).length;
-    const pct = Math.round(hits / rows.length * 100);
+    const {correct: hits, accuracyPct: pct, totalTimeMs, avgTimeMs} = summarizeQuestions(rows);
     const row = element("div", null, "subjectRow");
     const track = element("div", null, "subjectBarTrack");
     track.setAttribute("role", "progressbar");
@@ -972,6 +1060,10 @@ function score(box) {
       track,
       element("span", hits + " / " + rows.length + "（" + pct + "%）", "subjectNums")
     );
+    if (session.timingEnabled) {
+      row.append(element("small", "總計 " + formatDuration(totalTimeMs) + " · 平均每題 " +
+        formatDuration(avgTimeMs), "subjectTiming"));
+    }
     subjectList.append(row);
   }
 
@@ -1118,6 +1210,8 @@ function render() {
     } else if (review) {
       tile.title = "未作答";
     }
+    if (review && stage === "done" && session.timingEnabled)
+      tile.title += " · 耗時 " + formatDuration(session.questionTimes?.[i]);
     tile.setAttribute("aria-label", "第 " + (i + 1) + " 題，" + (tile.title || (answer == null ? "未作答" : "已答")));
     if (i >= first && i < end) {
       tile.classList.add("current");
@@ -1259,6 +1353,13 @@ window.addEventListener("keydown", e => {
       }
     }
   }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    flushQuestionTime();
+    if (exam && session && session.stage !== "done") save();
+  } else if (exam && session && !expire()) syncQuestionTimer();
 });
 
 window.addEventListener("pagehide", () => {
