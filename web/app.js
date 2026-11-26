@@ -235,6 +235,7 @@ function alignRecord(record, keys, paper) {
     record.questionKeys.every((key, i) => key === keys[i]))) return record;
   const indices = new Map(keys.map((key, i) => [key, i]));
   const aligned = {...record, answers: remapEntries(record.answers, record.questionKeys, indices)};
+  if (record.uncertain) aligned.uncertain = remapEntries(record.uncertain, record.questionKeys, indices);
   if (record.questionTimes) aligned.questionTimes = remapEntries(record.questionTimes, record.questionKeys, indices);
   const index = indices.get(record.questionKeys[record.index]);
   if (index === undefined) {
@@ -244,14 +245,23 @@ function alignRecord(record, keys, paper) {
   aligned.questionKeys = keys;
   return aligned;
 }
+// Older practice records could flag an explicit "unknown" answer as uncertain.
+function clearUnknownFlags(record) {
+  for (const index of Object.keys(record.uncertain || {})) {
+    if (record.answers[index] === UNKNOWN_CHOICE) delete record.uncertain[index];
+  }
+}
 function restoreRecord(record, keys, paper) {
+  clearUnknownFlags(record);
   const name = levelOf(paper.id) + " " + label(paper.id);
   if (!record.questionKeys) {
     if (!confirm(name + " 的舊紀錄只有題號。請確認題目與順序和上次作答相同，再沿用答案。")) return false;
   } else {
     const aligned = alignRecord(record, keys, paper);
     const lost = Object.keys(record.answers).length - Object.keys(aligned.answers).length;
-    if (lost && !confirm(name + " 有 " + lost + " 題已答題目已修改或移除。要只沿用其餘答案嗎？")) return false;
+    const lostFlags = Object.keys(record.uncertain || {}).length - Object.keys(aligned.uncertain || {}).length;
+    if ((lost || lostFlags) && !confirm(name + " 有題目已修改或移除，將略過 " + lost + " 筆答案與 " +
+        lostFlags + " 個不確定標記。要沿用其餘紀錄嗎？")) return false;
     Object.assign(record, aligned);
   }
   if (record.mode !== "practice") record.mode = "exam";
@@ -882,9 +892,41 @@ function buildQuestionHeading(item, index) {
   const blank = blankLabel(item.group.questionType, item.q.identity);
   if (blank) h2.append(element("span", blank, "blankPill"));
   head.append(h2);
+  if (session.mode === "practice" && !review) {
+    const label = element("label", null, "uncertainty");
+    const check = element("input");
+    check.type = "checkbox";
+    check.checked = Boolean(session.uncertain?.[index]);
+    check.onchange = () => {
+      if (expire()) return;
+      session.uncertain ||= {};
+      if (check.checked) {
+        session.uncertain[index] = true;
+        if (session.answers[index] === UNKNOWN_CHOICE) delete session.answers[index];
+      } else delete session.uncertain[index];
+      saveQuestionResponse(head.parentElement, index);
+    };
+    label.append(check, "不確定");
+    head.append(label);
+  } else if (review && session.uncertain?.[index]) {
+    head.append(element("span", "⚑ 作答時不確定", "uncertainty"));
+  }
   if (review && session.stage === "done" && session.timingEnabled)
     head.append(element("span", "耗時 " + formatDuration(session.questionTimes?.[index]), "timePill"));
   return head;
+}
+
+function saveQuestionResponse(container, index) {
+  save();
+  const check = container.querySelector(".uncertainty input");
+  if (check) check.checked = Boolean(session.uncertain?.[index]);
+  for (const choice of container.querySelectorAll(".choices [data-choice-index]")) {
+    const selected = choice.dataset.choiceIndex === String(session.answers[index]);
+    choice.classList.toggle("selected", selected);
+    choice.setAttribute("aria-pressed", String(selected));
+  }
+  updateAnswerTile($("tile-" + index), index);
+  updateAnsweredCount();
 }
 
 function buildChoicesAndReview(container, item, index) {
@@ -897,19 +939,8 @@ function buildChoicesAndReview(container, item, index) {
     const b = button("", () => {
       if (expire()) return;
       session.answers[index] = i;
-      save();
-      for (const choice of choices.children) {
-        choice.classList.toggle("selected", choice === b);
-        choice.setAttribute("aria-pressed", String(choice === b));
-      }
-      const tile = $("tile-" + index);
-      if (tile) {
-        tile.classList.toggle("answered", !unknown);
-        tile.classList.toggle("unknown", unknown);
-        tile.title = unknown ? "不會" : "已答";
-        tile.setAttribute("aria-label", "第 " + (index + 1) + " 題，" + tile.title);
-      }
-      updateAnsweredCount();
+      if (unknown && session.uncertain) delete session.uncertain[index];
+      saveQuestionResponse(container, index);
     }, unknown ? "choice choiceUnknown" : "choice");
     b.dataset.choiceIndex = String(i);
     b.setAttribute("aria-pressed", String(chosen === i));
@@ -1095,7 +1126,7 @@ function buildPaperExportData(paper, record) {
     const userChoice = ans == null || ans === UNKNOWN_CHOICE ? ans ?? null : ans + 1;
     return {
       ...material, number: i + 1, path: item.path.map(n => n + 1),
-      status, statusLabel: statusLabels[status], userChoice,
+      status, statusLabel: statusLabels[status], userChoice, ...(record.uncertain?.[i] ? {uncertain: true} : {}),
       userChoiceLabel: typeof userChoice === "number" ? String(userChoice) : statusLabels[status],
       userChoiceText: ans === UNKNOWN_CHOICE ? "不會" : material.options[ans]?.text ?? null,
       correctChoiceText: material.options[item.answer]?.text ?? "", timeMs, timeSec: seconds(timeMs)
@@ -1184,6 +1215,12 @@ async function importPaperRecord(source) {
       JSON.stringify(paper.items[i].path.map(n => n + 1)) === JSON.stringify(q.path));
     if (index === undefined || matched.has(index)) throw Error(where + " 重複或與本機題庫不符。");
     matched.add(index);
+    if (q.uncertain !== undefined && typeof q.uncertain !== "boolean") throw Error(where + " 的不確定標記無效。");
+    if (q.uncertain) {
+      if (source.mode !== "practice") throw Error(where + " 的不確定標記只適用於練習模式。");
+      record.uncertain ||= {};
+      record.uncertain[index] = true;
+    }
     const choice = q.userChoice;
     if (Number.isInteger(choice) && choice >= 1 && choice <= q.options.length) record.answers[index] = choice - 1;
     else if (choice === UNKNOWN_CHOICE && source.mode === "practice") record.answers[index] = UNKNOWN_CHOICE;
@@ -1194,6 +1231,7 @@ async function importPaperRecord(source) {
       record.questionTimes[index] = q.timeMs;
     }
   }
+  clearUnknownFlags(record);
   record.result = computeResult(paper, record);
   return JSON.stringify(record);
 }
@@ -1289,7 +1327,7 @@ function paperMarkdown(paper) {
     const blank = blankLabel(q.questionType, q.identity);
     const choice = typeof q.userChoice === "number" ? "選項 " + q.userChoice + "（" + q.userChoiceText + "）" : q.userChoiceLabel;
     blocks.push("### 第 " + q.number + " 題｜" + q.subject + "（題型 " + q.questionType + "）｜" +
-      (blank ? blank + "｜" : "") + q.statusLabel + "｜耗時：" + timeLabel,
+      (blank ? blank + "｜" : "") + q.statusLabel + (q.uncertain ? "｜作答時不確定" : "") + "｜耗時：" + timeLabel,
       "我的作答：" + choice + "｜正解：選項 " + q.correctChoice + "（" + q.correctChoiceText + "）");
     if (q.instruction) blocks.push("大題說明：" + q.instruction);
     if (q.passage) blocks.push("文章／共用材料：\n" + q.passage);
@@ -1416,6 +1454,8 @@ function score(box) {
   if (session.mode === "practice" || stats.unknown) statRow.append(makeChip("unsure", "不會 " + stats.unknown + " 題"));
   statRow.append(makeChip("blank", "未答 " + stats.blank + " 題"));
   numbers.append(big, statRow);
+  const uncertainCount = Object.keys(session.uncertain || {}).length;
+  if (uncertainCount) numbers.append(element("p", "⚑ 作答時不確定：" + uncertainCount + " 題", "scoreTiming"));
   if (session.timingEnabled) numbers.append(element("p", "總作答時間 " + formatDuration(stats.totalTimeMs) +
     " · 平均每題 " + formatDuration(stats.avgTimeMs), "scoreTiming"));
 
@@ -1515,7 +1555,23 @@ function renderLegend() {
   }
   if (session.mode === "practice" || (review && Object.values(session.answers).includes(UNKNOWN_CHOICE)))
     legend.append(makeItem("unknown", "不會"));
+  if (session.mode === "practice") legend.append(makeItem("uncertain", "不確定"));
   legend.append(makeItem("", "未答"));
+}
+
+function updateAnswerTile(tile, index) {
+  if (!tile) return;
+  const status = answerStatus(session.answers[index], exam.items[index].answer);
+  const marked = Boolean(session.uncertain?.[index]);
+  const answered = status === "correct" || status === "wrong";
+  tile.classList.toggle("answered", answered && !review);
+  tile.classList.toggle("correct", status === "correct" && review);
+  tile.classList.toggle("wrong", status === "wrong" && review);
+  tile.classList.toggle("unknown", status === "unknown");
+  tile.classList.toggle("uncertain", marked);
+  tile.title = (answered && !review ? "已答" : statusLabels[status]) + (marked ? " · 不確定" : "");
+  if (review && session.timingEnabled) tile.title += " · 耗時 " + formatDuration(session.questionTimes?.[index]);
+  tile.setAttribute("aria-label", "第 " + (index + 1) + " 題，" + tile.title);
 }
 
 function render({preserveDialogs = false} = {}) {
@@ -1623,22 +1679,7 @@ function render({preserveDialogs = false} = {}) {
     }, "tile");
     tile.id = "tile-" + i;
     tile.disabled = listening && (i < first || i >= end);
-    const answer = session.answers[i];
-    if (answer === UNKNOWN_CHOICE) {
-      tile.classList.add("unknown");
-      tile.title = "不會";
-    } else if (answer != null && review) {
-      const correct = answer === exam.items[i].answer;
-      tile.classList.add(correct ? "correct" : "wrong");
-      tile.title = correct ? "答對" : "答錯";
-    } else if (answer != null) {
-      tile.classList.add("answered");
-    } else if (review) {
-      tile.title = "未作答";
-    }
-    if (review && stage === "done" && session.timingEnabled)
-      tile.title += " · 耗時 " + formatDuration(session.questionTimes?.[i]);
-    tile.setAttribute("aria-label", "第 " + (i + 1) + " 題，" + (tile.title || (answer == null ? "未作答" : "已答")));
+    updateAnswerTile(tile, i);
     if (picturePage ? i === session.index : i >= first && i < end) {
       tile.classList.add("current");
       tile.setAttribute("aria-current", "step");
@@ -1755,7 +1796,8 @@ window.addEventListener("keydown", e => {
   if ($("lightbox").open || $("finishListening").open) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const tag = document.activeElement?.tagName;
-  if (e.defaultPrevented || tag === "AUDIO" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  const onFlag = document.activeElement?.matches(".uncertainty input");
+  if (e.defaultPrevented || tag === "AUDIO" || (tag === "INPUT" && !onFlag) || tag === "TEXTAREA" || tag === "SELECT") return;
 
   const stage = session.stage;
   if (isBreak(stage) || (stage === "done" && !review)) return;
@@ -1777,9 +1819,10 @@ window.addEventListener("keydown", e => {
   const unknown = e.key === "0" && session.mode === "practice";
   if (!review && (unknown || /^[1-4]$/.test(e.key))) {
     const blocks = $("question").querySelectorAll(".choices");
-    if (blocks.length === 1) {
+    const choices = blocks.length === 1 ? blocks[0] : onFlag && document.activeElement.closest(".questionBlock")?.querySelector(".choices");
+    if (choices) {
       const idx = unknown ? UNKNOWN_CHOICE : Number(e.key) - 1;
-      const choiceBtn = blocks[0].querySelector('[data-choice-index="' + idx + '"]');
+      const choiceBtn = choices.querySelector('[data-choice-index="' + idx + '"]');
       if (choiceBtn && !choiceBtn.disabled) {
         e.preventDefault();
         choiceBtn.click();

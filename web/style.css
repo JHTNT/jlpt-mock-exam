@@ -1122,6 +1122,25 @@ button:disabled {
   scroll-margin-block-start: 5.5rem;
 }
 
+.uncertainty {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+
+label.uncertainty {
+  min-block-size: 44px;
+  margin-block: -11px;
+  cursor: pointer;
+}
+
+.uncertainty input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .subjectBadge {
   display: inline-flex;
   align-items: center;
@@ -1628,6 +1647,19 @@ button:disabled {
 .tile.correct::after { content: "✓" / ""; }
 .tile.wrong::after { content: "×" / ""; }
 .tile.unknown::after { content: "?" / ""; }
+
+.tile.uncertain::before, .legendDot.uncertain::before {
+  content: "⚑" / "";
+  color: var(--warn);
+  font-size: 0.7rem;
+  line-height: 1;
+}
+
+.tile.uncertain::before {
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-start: 2px;
+}
 
 /* ==========================================================================
    中場休息與成績總覽
