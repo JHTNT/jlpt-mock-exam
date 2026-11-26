@@ -1,6 +1,16 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const subjects = ["", "文字・語彙", "文法", "讀解", "聽解"];
+const officialMinutes = {
+  N1: {listening: 55},
+  N2: {listening: 50},
+  N3: {vocabulary: 30, grammarReading: 70, listening: 40},
+  N4: {vocabulary: 25, grammarReading: 55, listening: 35},
+  N5: {vocabulary: 20, grammarReading: 40, listening: 30}
+};
+const writtenNames = {written: "筆試", vocabulary: "文字・語彙", grammarReading: "文法・讀解"};
+const isBreak = stage => stage === "grammarBreak" || stage === "break";
+const afterPhase = stage => stage === "vocabulary" ? "grammarBreak" : writtenNames[stage] ? "break" : "done";
 const prefix = "jlpt-mock-exam.v1.";
 const fontKey = "jlpt-mock-exam.ui.font";
 const modeKey = "jlpt-mock-exam.ui.mode";
@@ -118,7 +128,8 @@ function computeResult(paper = exam, record = session) {
 }
 function isQuestionTimingActive() {
   return Boolean(exam && session && releasePaper && !$("desk").hidden && !review &&
-    ["written", "listening", "practice"].includes(session.stage) && document.visibilityState !== "hidden");
+    (writtenNames[session.stage] || session.stage === "listening" || session.stage === "practice") &&
+    document.visibilityState !== "hidden");
 }
 function currentTimedIndices() {
   if (!isQuestionTimingActive()) return [];
@@ -196,7 +207,10 @@ function normalize(id, raw) {
     }
     group.questions.forEach((q, i) => visit(q, [], [section, i]));
   }
-  return {id, items, base: raw.base, listen: items.findIndex(q => q.subject === 4)};
+  const firstListening = items.findIndex(q => q.subject === 4);
+  const listen = firstListening < 0 ? items.length : firstListening;
+  const firstGrammarReading = items.findIndex(q => q.subject === 2 || q.subject === 3);
+  return {id, items, base: raw.base, grammar: firstGrammarReading < 0 ? listen : firstGrammarReading, listen};
 }
 async function questionKeys(items) {
   const encoder = new TextEncoder();
@@ -261,6 +275,7 @@ function referencePaper(id) {
     .sort((a, b) => distance(a) - distance(b) || a.localeCompare(b))[0];
 }
 function paperNoteText(id) {
+  if (officialMinutes[levelOf(id)].vocabulary) return (part(id) ? "部分試題" : "一般卷") + " · 語彙、文法與讀解、聽解三段計時";
   if (!part(id)) return "一般卷 · 筆試與聽解分段計時";
   const ref = referencePaper(id);
   return ref
@@ -528,9 +543,12 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
   $("notice").textContent = "正在載入試卷 " + levelOf(id) + " " + label(id) + "…";
   try {
     const raw = await json("/api/paper/" + id);
-    const ref = part(id) && !raw.base.duration?.languageKnowledgeReading && referencePaper(id);
+    const official = officialMinutes[levelOf(id)];
+    const ref = !official.vocabulary && part(id) && !raw.base.duration?.languageKnowledgeReading && referencePaper(id);
     if (ref) raw.base.duration = (await json("/api/paper/" + ref)).base.duration;
     const paper = normalize(id, raw);
+    if (!paper.items.length) throw Error("這份試卷沒有可作答的題目。");
+    paper.minutes = {...official, written: raw.base.duration?.languageKnowledgeReading};
     const keys = await questionKeys(paper.items);
     if (myTicket !== ticket) return;
     if (!releasePaper || exam?.id !== id) {
@@ -554,7 +572,6 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
     exam = paper;
     lastPassageKey = null;
     lastPassageScroll = 0;
-    const writtenMinutes = raw.base.duration?.languageKnowledgeReading;
     session = record || {
       mode: mode === "practice" ? "practice" : "exam", stage: "practice", index: 0, answers: {},
       deadline: null, position: 0, track: null, advanceAt: null,
@@ -566,11 +583,15 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
     }
     exportPaperCache.delete(id);
     session.questionKeys = keys;
-    if (session.stage === "practice" && writtenMinutes) {
-      session.stage = "written";
-      session.deadline = Date.now() + writtenMinutes * 60000;
-      if (session.index >= exam.listen) session.index = 0;
+    let stage = session.stage;
+    if (stage === "practice" && (official.vocabulary || paper.minutes.written || !paper.listen)) {
+      stage = "written";
+      if (official.vocabulary) stage = paper.grammar ? "vocabulary" : "grammarReading";
     }
+    stage = skipEmptyStages(stage);
+    if (stage !== session.stage) setStage(stage, session.index);
+    const [lo, hi] = bounds();
+    if (session.index < lo || session.index >= hi) session.index = lo;
     review = false;
     $("notice").textContent = "";
     $("home").hidden = true;
@@ -589,9 +610,19 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
 }
 
 function bounds() {
+  if (session.stage === "vocabulary") return [0, exam.grammar];
+  if (session.stage === "grammarReading") return [exam.grammar, exam.listen];
   if (session.stage === "written") return [0, exam.listen];
   if (session.stage === "listening") return [exam.listen, exam.items.length];
   return [0, exam.items.length];
+}
+
+function skipEmptyStages(stage) {
+  if (stage === "vocabulary" && exam.grammar === 0) stage = "grammarBreak";
+  if ((stage === "grammarBreak" || stage === "grammarReading") && exam.grammar === exam.listen) stage = "break";
+  if (stage === "written" && exam.listen === 0) stage = "break";
+  if ((stage === "break" || stage === "listening") && exam.listen === exam.items.length) stage = "done";
+  return stage;
 }
 
 // Some questions share an indivisible recording, including pairs on regular papers.
@@ -664,15 +695,20 @@ function updateListeningCountdown() {
   playClip();
 }
 
-function transition(stage) {
-  flushQuestionTime();
+function setStage(stage, index) {
   session.stage = stage;
   if (stage === "done") session.updatedAt = Date.now();
-  session.deadline = stage === "listening" ? Date.now() + exam.base.duration.listening * 60000 : null;
-  session.index = stage === "done" ? 0 : exam.listen;
+  const minutes = exam.minutes[stage];
+  session.deadline = minutes ? Date.now() + minutes * 60000 : null;
+  session.index = index ?? bounds()[0];
   session.track = null;
   session.position = 0;
   session.advanceAt = null;
+}
+
+function transition(stage) {
+  flushQuestionTime();
+  setStage(skipEmptyStages(stage));
   lastPassageKey = null;
   lastPassageScroll = 0;
   save();
@@ -684,7 +720,7 @@ function transition(stage) {
 function expire() {
   if (!session?.deadline || Date.now() < session.deadline) return false;
   flushQuestionTime(session.deadline);
-  transition(session.stage === "written" ? "break" : "done");
+  transition(afterPhase(session.stage));
   return true;
 }
 
@@ -719,9 +755,9 @@ function finishPhase() {
     $("finishListening").showModal();
     return;
   }
-  const written = session.stage === "written";
-  if (confirm(counts + (written ? "結束筆試並鎖定答案，前往聽解？" : "確定交卷並查看成績？"))) {
-    transition(written ? "break" : "done");
+  const name = writtenNames[session.stage];
+  if (confirm(counts + (name ? "結束" + name + "並鎖定本階段答案？" : "確定交卷並查看成績？"))) {
+    transition(afterPhase(session.stage));
   }
 }
 
@@ -987,7 +1023,8 @@ function navigation(container) {
   if (review) {
     nav.append(button("回成績總覽", () => { review = false; render(); }, "link"));
   } else {
-    nav.append(button(session.stage === "written" ? "結束筆試 →" : "交卷看成績", finishPhase, "link"));
+    const name = writtenNames[session.stage];
+    nav.append(button(name ? "結束" + name + " →" : "交卷看成績", finishPhase, "link"));
   }
   container.append(nav);
 
@@ -1306,14 +1343,23 @@ function score(box) {
 
 function renderBreak(box) {
   const card = element("div", null, "breakCard");
+  if (session.stage === "grammarBreak") {
+    card.append(
+      element("h2", "準備開始文法・讀解"),
+      element("p", "文字・語彙答案已鎖定。按下開始後，文法・讀解共用 " + exam.minutes.grammarReading + " 分鐘。"),
+      button("開始文法・讀解 →", () => transition("grammarReading"), "primary")
+    );
+    box.append(card);
+    return;
+  }
   card.append(
     element("h2", "準備開始聽解"),
-    element("p", "筆試階段已結束並鎖定答案。點擊下方按鈕後將開始聽解計時並播放第一段錄音。")
+    element("p", (exam.listen ? "筆試階段已結束並鎖定答案。" : "") + "點擊下方按鈕後將開始聽解計時並播放第一段錄音。")
   );
   const list = element("div", null, "breakChecklist");
   list.append(
     element("span", "• 請確認喇叭或耳機音量適中"),
-    element("span", "• 聽解作答時限：" + exam.base.duration.listening + " 分鐘"),
+    element("span", "• 聽解作答時限：" + exam.minutes.listening + " 分鐘"),
     element("span", "• 每段錄音播畢後提供 5 秒作答緩衝，倒數結束自動進入下一題")
   );
   card.append(
@@ -1363,8 +1409,11 @@ function render() {
   const stage = session.stage;
   const variant = part(exam.id);
   $("phaseInfo").textContent = (session.mode === "practice" ? "練習模式 · " : "") + ({
+    vocabulary: writtenNames.vocabulary,
+    grammarBreak: "文字・語彙已結束",
+    grammarReading: writtenNames.grammarReading,
     written: variant ? "筆試 · 語彙／文法" : "筆試 · 語彙／文法／讀解",
-    break: "筆試已結束",
+    break: exam.listen ? "筆試已結束" : "準備聽解",
     listening: "聽解測驗中",
     practice: "部分練習（不限時）",
     done: review ? "逐題檢討" : "成績總覽"
@@ -1379,14 +1428,15 @@ function render() {
   updatePlayback();
   showTime();
 
-  const showMap = stage !== "break" && (stage !== "done" || review);
+  const showMap = !isBreak(stage) && (stage !== "done" || review);
   $("answerSheet").hidden = !showMap;
 
   if (stage === "done" && !review) {
     $("progressFill").style.inlineSize = "100%";
     return score(box);
   }
-  if (stage === "break") {
+  if (isBreak(stage)) {
+    $("count").textContent = "";
     $("progressFill").style.inlineSize = "100%";
     return renderBreak(box);
   }
@@ -1559,7 +1609,7 @@ window.addEventListener("keydown", e => {
   if (e.defaultPrevented || tag === "AUDIO" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
   const stage = session.stage;
-  if (stage === "break" || (stage === "done" && !review)) return;
+  if (isBreak(stage) || (stage === "done" && !review)) return;
 
   if (stage !== "listening") {
     const [lo, hi] = bounds();
