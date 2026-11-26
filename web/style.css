@@ -263,19 +263,20 @@ button:disabled {
   padding: 16px;
 }
 
-/* 單列精簡工具列：左邊 N1-N5 分段切換，右邊狀態篩選 */
+/* 級別、作答模式與狀態篩選 */
 .catalogControls {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 10px 14px;
+  gap: 10px 12px;
   padding-block-end: 14px;
   margin-block-end: 14px;
   border-block-end: 1px solid var(--line);
 }
 
-.levelSegmented {
+.levelSegmented,
+.modeSegmented {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -288,6 +289,27 @@ button:disabled {
 .levelTab {
   position: relative;
   cursor: pointer;
+}
+
+.modeBtn {
+  min-block-size: 0;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: transparent;
+}
+.modeBtn:hover:not(:disabled) {
+  color: var(--ink);
+  background: transparent;
+  border-color: transparent;
+}
+.modeBtn.active {
+  color: var(--accent-hover);
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
 .levelTab input {
@@ -340,6 +362,7 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  margin-inline-start: auto;
   flex-wrap: wrap;
 }
 
@@ -426,7 +449,14 @@ button:disabled {
   letter-spacing: -0.01em;
 }
 
-.tileVariant {
+.tileBadges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 3px;
+}
+.tileVariant,
+.tileMode {
   padding: 0 5px;
   border-radius: 4px;
   background: var(--subtle);
@@ -443,6 +473,10 @@ button:disabled {
   gap: 6px;
   font-size: 0.75rem;
   color: var(--ink-3);
+}
+.tileMode, .modeBadge {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
 }
 
 .tileStatus {
@@ -1014,6 +1048,13 @@ button:disabled {
   font-weight: 600;
 }
 
+.modeBadge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
 .questionBlock + .questionBlock {
   margin-block-start: 22px;
   padding-block-start: 20px;
@@ -1224,6 +1265,17 @@ button:disabled {
 
 .choice.correct small { background: rgba(5, 150, 105, 0.12); color: var(--ok); }
 .choice.wrong small { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
+
+.choices.short .choiceUnknown { grid-column: 1 / -1; }
+.choiceUnknown { border-style: dashed; color: var(--ink-2); }
+.choiceUnknown.selected, .tile.unknown, .legendDot.unknown, .reviewBanner.isUnknown {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px dashed var(--warn);
+}
+.choiceUnknown.selected { box-shadow: inset 0 0 0 1px var(--warn); }
+.choiceUnknown.selected b, .statDot.unsure { background: var(--warn); }
+.choice.unknownChosen small { background: rgba(180, 83, 9, 0.12); color: var(--warn); }
 
 /* 檢討條、逐字稿、AI 解析 */
 .reviewBanner {
@@ -1460,6 +1512,7 @@ button:disabled {
 }
 
 .tile.correct::after,
+.tile.unknown::after,
 .tile.wrong::after {
   position: absolute;
   inset-block-end: 1px;
@@ -1469,6 +1522,7 @@ button:disabled {
 
 .tile.correct::after { content: "✓" / ""; }
 .tile.wrong::after { content: "×" / ""; }
+.tile.unknown::after { content: "?" / ""; }
 
 /* ==========================================================================
    中場休息與成績總覽
@@ -1512,6 +1566,9 @@ button:disabled {
 }
 
 .scoreHeader {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding-block-end: 10px;
   margin-block-end: 16px;
   border-block-end: 1px solid var(--line);
@@ -1779,11 +1836,13 @@ button:disabled {
 
 @media (forced-colors: active) {
   .levelTab input:checked + .levelTabBox,
+  .modeBtn.active,
   .tile.current,
   .choice.selected {
     border: 3px double Highlight;
   }
   .tile.answered { text-decoration: underline; }
+  .tile.unknown, .legendDot.unknown, .reviewBanner.isUnknown { border: 2px dashed CanvasText; }
 }
 
 @media (prefers-reduced-motion: reduce) {

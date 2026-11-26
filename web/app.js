@@ -3,9 +3,13 @@ const $ = id => document.getElementById(id);
 const subjects = ["", "文字・語彙", "文法", "讀解", "聽解"];
 const prefix = "jlpt-mock-exam.v1.";
 const fontKey = "jlpt-mock-exam.ui.font";
+const modeKey = "jlpt-mock-exam.ui.mode";
+const UNKNOWN_CHOICE = "unknown";
+const modeLabel = mode => mode === "practice" ? "練習模式" : "模擬考";
 
 let papers = [], exam, session, review = false, activeTrack = "", ticket = 0;
 let releasePaper = null;
+let selectedMode = "exam";
 let selectedLevel = null;
 let statusFilter = "all";
 let isOpening = false;
@@ -83,7 +87,9 @@ function computeResult() {
   const total = exam.items.length;
   const answered = Object.keys(session.answers || {}).length;
   const correct = exam.items.filter((q, i) => session.answers[i] === q.answer).length;
-  return { total, answered, correct, accuracy: total ? Math.round(correct / total * 100) : 0 };
+  const unknown = Object.values(session.answers || {}).filter(answer => answer === UNKNOWN_CHOICE).length;
+  return {total, answered, correct, unknown, wrong: answered - correct - unknown, blank: total - answered,
+    accuracy: total ? Math.round(correct / total * 100) : 0};
 }
 function save() {
   if (!releasePaper || !exam || !session) return;
@@ -160,6 +166,7 @@ function restoreRecord(record, keys, paper) {
       record.advanceAt = null;
     } else record.index = index;
   }
+  if (record.mode !== "practice") record.mode = "exam";
   return true;
 }
 
@@ -286,11 +293,14 @@ function renderPaperCards() {
     tile.dataset.paperId = id;
     tile.disabled = isOpening;
     tile.title = levelOf(id) + " " + label(id) + " — " + paperNoteText(id);
-    tile.onclick = () => openPaper(id);
+    tile.onclick = () => openPaper(id, false, saved ? saved.mode : selectedMode);
 
     const row1 = element("div", null, "tileRow1");
     row1.append(element("span", id.slice(0, 7).replace("-", " / "), "tileDate"));
-    if (part(id)) row1.append(element("span", "越南", "tileVariant"));
+    const badges = element("span", null, "tileBadges");
+    if (part(id)) badges.append(element("span", "越南", "tileVariant"));
+    if (saved?.mode === "practice") badges.append(element("span", "練習", "tileMode"));
+    if (badges.childElementCount) row1.append(badges);
 
     const row2 = element("div", null, "tileRow2");
     const statusEl = element("span", null, "tileStatus" + (status !== "todo" ? " " + status : ""));
@@ -346,6 +356,7 @@ function renderHistory() {
     } else {
       detail = "作答中 · " + answered + (total ? " / " + total : "") + " 題";
     }
+    if (saved.mode === "practice") detail = "練習 · " + detail;
     info.append(element("strong", label(id)), element("small", detail));
 
     const actions = element("div", null, "recordActions");
@@ -355,7 +366,7 @@ function renderHistory() {
     actions.append(openBtn);
     if (!saved.questionKeys) {
       const restart = button("重作", () => {
-        if (confirm("以新作答取代本卷的舊紀錄？")) openPaper(id, true);
+        restartPaper(id, selectedMode);
       }, "link");
       restart.id = "restart-" + id;
       actions.append(restart);
@@ -423,7 +434,10 @@ async function deleteRecord(id) {
    開啟試卷與考試流程控制
    ========================================================================== */
 
-async function openPaper(id, fresh = false) {
+function restartPaper(id, mode) {
+  if (confirm("以新的「" + modeLabel(mode) + "」作答取代本卷紀錄？")) openPaper(id, true, mode);
+}
+async function openPaper(id, fresh = false, mode = selectedMode) {
   const myTicket = ++ticket;
   let acquired = null;
   setOpeningState(true);
@@ -458,8 +472,8 @@ async function openPaper(id, fresh = false) {
     lastPassageScroll = 0;
     const writtenMinutes = raw.base.duration?.languageKnowledgeReading;
     session = record || {
-      stage: "practice", index: 0, answers: {}, deadline: null,
-      position: 0, track: null
+      mode: mode === "practice" ? "practice" : "exam", stage: "practice", index: 0, answers: {},
+      deadline: null, position: 0, track: null, advanceAt: null
     };
     session.questionKeys = keys;
     if (session.stage === "practice" && writtenMinutes) {
@@ -602,9 +616,11 @@ function finishPhase() {
   if (expire()) return;
   const [lo, hi] = bounds();
   const blank = exam.items.slice(lo, hi).filter((_, i) => session.answers[i + lo] == null).length;
+  const unknown = exam.items.slice(lo, hi).filter((_, i) => session.answers[i + lo] === UNKNOWN_CHOICE).length;
+  const counts = (blank ? "這一階段還有 " + blank + " 題未答。\n" : "") +
+    (unknown ? "另有 " + unknown + " 題標記為「不會」。\n" : "");
   const written = session.stage === "written";
-  if (confirm((blank ? "這一階段還有 " + blank + " 題未答。\n" : "") +
-      (written ? "結束筆試並鎖定答案，前往聽解？" : "確定交卷並查看成績？"))) {
+  if (confirm(counts + (written ? "結束筆試並鎖定答案，前往聽解？" : "確定交卷並查看成績？"))) {
     transition(written ? "break" : "done");
   }
 }
@@ -734,7 +750,8 @@ function buildChoicesAndReview(container, item, index) {
   if (item.options.every(option => String(option).length <= 10)) choices.classList.add("short");
   const chosen = session.answers[index];
 
-  item.options.forEach((opt, i) => {
+  function addChoice(i, opt) {
+    const unknown = i === UNKNOWN_CHOICE;
     const b = button("", () => {
       if (expire()) return;
       session.answers[index] = i;
@@ -745,22 +762,27 @@ function buildChoicesAndReview(container, item, index) {
       }
       const tile = $("tile-" + index);
       if (tile) {
-        tile.classList.add("answered");
-        tile.setAttribute("aria-label", "第 " + (index + 1) + " 題，已答");
+        tile.classList.toggle("answered", !unknown);
+        tile.classList.toggle("unknown", unknown);
+        tile.title = unknown ? "不會" : "已答";
+        tile.setAttribute("aria-label", "第 " + (index + 1) + " 題，" + tile.title);
       }
       updateAnsweredCount();
-    }, "choice");
+    }, unknown ? "choice choiceUnknown" : "choice");
     b.dataset.choiceIndex = String(i);
     b.setAttribute("aria-pressed", String(chosen === i));
     if (chosen === i) b.classList.add("selected");
-    const result = review && (i === item.answer ? "正解" : chosen === i ? "你的答案" : "");
-    if (result) b.classList.add(i === item.answer ? "correct" : "wrong");
-    b.append(element("b", String(i + 1)));
-    if (String(i + 1) !== String(opt)) b.append(japanese(opt));
+    const result = review && (i === item.answer ? "正解" : chosen === i ? (unknown ? "你的選擇" : "你的答案") : "");
+    if (result) b.classList.add(unknown ? "unknownChosen" : i === item.answer ? "correct" : "wrong");
+    b.append(element("b", unknown ? "?" : String(i + 1)));
+    if (unknown) b.append(element("span", "不會（不猜題）"));
+    else if (String(i + 1) !== String(opt)) b.append(japanese(opt));
     if (result) b.append(element("small", result));
     b.disabled = review;
     choices.append(b);
-  });
+  }
+  item.options.forEach((opt, i) => addChoice(i, opt));
+  if (session.mode === "practice" || (review && chosen === UNKNOWN_CHOICE)) addChoice(UNKNOWN_CHOICE);
   container.append(choices);
 
   if (review) {
@@ -768,6 +790,9 @@ function buildChoicesAndReview(container, item, index) {
     if (chosen == null) {
       bannerText = "本題未作答　·　正確答案為選項 " + (item.answer + 1);
       bannerCls = "reviewBanner isBlank";
+    } else if (chosen === UNKNOWN_CHOICE) {
+      bannerText = "？ 本題選擇「不會」　·　正確答案為選項 " + (item.answer + 1);
+      bannerCls = "reviewBanner isUnknown";
     } else if (chosen === item.answer) {
       bannerText = "✓ 答對了　·　你的答案為選項 " + (chosen + 1);
       bannerCls = "reviewBanner isCorrect";
@@ -863,7 +888,8 @@ function navigation(container) {
   const hint = element("p", null, "shortcutHint");
   hint.innerHTML = review
     ? '快捷鍵：<kbd>←</kbd> <kbd>→</kbd> 切換題目'
-    : '快捷鍵：<kbd>1</kbd>–<kbd>4</kbd> 選答 · <kbd>←</kbd> <kbd>→</kbd> 切換題目';
+    : '快捷鍵：<kbd>1</kbd>–<kbd>4</kbd> 選答 · ' + (session.mode === "practice" ? '<kbd>0</kbd> 不會 · ' : '') +
+      '<kbd>←</kbd> <kbd>→</kbd> 切換題目';
   container.append(hint);
 }
 
@@ -874,16 +900,14 @@ function navigation(container) {
 function score(box) {
   const stats = computeResult();
   // 為舊紀錄補存摘要，讓首頁卡片也能顯示正確率
-  if (!session.result || session.result.accuracy !== stats.accuracy || session.result.correct !== stats.correct) {
+  if (Object.entries(stats).some(([key, value]) => session.result?.[key] !== value)) {
     session.result = stats;
     save();
   }
-  const wrong = stats.answered - stats.correct;
-  const blank = stats.total - stats.answered;
 
   const sheet = element("div", null, "scoreSheet");
   const header = element("div", null, "scoreHeader");
-  header.append(element("h2", "作答結果"));
+  header.append(element("h2", "作答結果"), element("span", modeLabel(session.mode), "modeBadge"));
 
   // 圓環進度 SVG
   const radius = 44;
@@ -919,9 +943,10 @@ function score(box) {
   };
   statRow.append(
     makeChip("hit", "答對 " + stats.correct + " 題"),
-    makeChip("miss", "答錯 " + wrong + " 題"),
-    makeChip("blank", "未答 " + blank + " 題")
+    makeChip("miss", "答錯 " + stats.wrong + " 題")
   );
+  if (session.mode === "practice" || stats.unknown) statRow.append(makeChip("unsure", "不會 " + stats.unknown + " 題"));
+  statRow.append(makeChip("blank", "未答 " + stats.blank + " 題"));
   numbers.append(big, statRow);
 
   const hero = element("div", null, "scoreHero");
@@ -953,7 +978,8 @@ function score(box) {
   const actions = element("div", null, "actions");
   actions.append(
     button("逐題檢討 →", () => { review = true; jump(0); }, "primary"),
-    button("重新作答", () => { if (confirm("以新作答取代本卷紀錄？")) openPaper(exam.id, true); })
+    ...["exam", "practice"].map(mode =>
+      button("重新作答（" + modeLabel(mode) + "）", () => restartPaper(exam.id, mode)))
   );
 
   sheet.append(header, hero, subjectList, actions);
@@ -995,10 +1021,13 @@ function renderLegend() {
     return span;
   };
   if (review) {
-    legend.append(makeItem("correct", "答對"), makeItem("wrong", "答錯"), makeItem("", "未答"));
+    legend.append(makeItem("correct", "答對"), makeItem("wrong", "答錯"));
   } else {
-    legend.append(makeItem("answered", "已答"), makeItem("", "未答"));
+    legend.append(makeItem("answered", "已答"));
   }
+  if (session.mode === "practice" || (review && Object.values(session.answers).includes(UNKNOWN_CHOICE)))
+    legend.append(makeItem("unknown", "不會"));
+  legend.append(makeItem("", "未答"));
 }
 
 function render() {
@@ -1014,7 +1043,7 @@ function render() {
   $("examTitle").textContent = label(exam.id);
   const stage = session.stage;
   const variant = part(exam.id);
-  $("phaseInfo").textContent = ({
+  $("phaseInfo").textContent = (session.mode === "practice" ? "練習模式 · " : "") + ({
     written: variant ? "筆試 · 語彙／文法" : "筆試 · 語彙／文法／讀解",
     break: "筆試已結束",
     listening: "聽解測驗中",
@@ -1077,7 +1106,10 @@ function render() {
     tile.id = "tile-" + i;
     tile.disabled = listening && (i < first || i >= end);
     const answer = session.answers[i];
-    if (answer != null && review) {
+    if (answer === UNKNOWN_CHOICE) {
+      tile.classList.add("unknown");
+      tile.title = "不會";
+    } else if (answer != null && review) {
       const correct = answer === exam.items[i].answer;
       tile.classList.add(correct ? "correct" : "wrong");
       tile.title = correct ? "答對" : "答錯";
@@ -1107,6 +1139,22 @@ smallScreen.addEventListener("change", () => { $("answerSheet").open = !smallScr
 try { applyFont(localStorage.getItem(fontKey) || "md"); }
 catch { applyFont("md"); }
 
+function selectMode(mode) {
+  selectedMode = mode === "practice" ? "practice" : "exam";
+  for (const btn of $("examModes").children) {
+    const active = btn.dataset.mode === selectedMode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+}
+try { selectMode(localStorage.getItem(modeKey)); } catch {}
+$("examModes").onclick = event => {
+  const btn = event.target.closest(".modeBtn");
+  if (!btn) return;
+  selectMode(btn.dataset.mode);
+  try { localStorage.setItem(modeKey, selectedMode); } catch {}
+};
+
 for (const btn of document.querySelectorAll(".fontBtn")) {
   btn.onclick = () => applyFont(btn.dataset.font);
 }
@@ -1117,6 +1165,7 @@ $("lightbox").onclick = e => {
 };
 
 window.addEventListener("storage", event => {
+  if (event.storageArea === localStorage && event.key === modeKey) selectMode(event.newValue);
   if (event.storageArea === localStorage && event.key?.startsWith(prefix) && !$("home").hidden) {
     const focused = document.activeElement;
     const wasPaper = $("paperList").contains(focused);
@@ -1198,10 +1247,11 @@ window.addEventListener("keydown", e => {
     }
   }
 
-  if (!review && /^[1-4]$/.test(e.key)) {
+  const unknown = e.key === "0" && session.mode === "practice";
+  if (!review && (unknown || /^[1-4]$/.test(e.key))) {
     const blocks = $("question").querySelectorAll(".choices");
     if (blocks.length === 1) {
-      const idx = Number(e.key) - 1;
+      const idx = unknown ? UNKNOWN_CHOICE : Number(e.key) - 1;
       const choiceBtn = blocks[0].querySelector('[data-choice-index="' + idx + '"]');
       if (choiceBtn && !choiceBtn.disabled) {
         e.preventDefault();

@@ -50,7 +50,7 @@ def question_content(bank, paper, path, chosen):
     if listening and not transcript:
         raise ExplanationError(422, "本題沒有逐字稿，需聽取音檔才能解釋。")
     options = node.get("options") or []
-    if chosen is not None and (
+    if chosen is not None and chosen != "unknown" and (
         type(chosen) is not int or not 0 <= chosen < len(options)
     ):
         raise ExplanationError(400, "選項超出本題範圍。")
@@ -62,7 +62,11 @@ def question_content(bank, paper, path, chosen):
         ],
         "選項（從 1 起算）": options,
         "正解": int(node["answer"]) + 1,
-        "作答": chosen + 1 if chosen is not None else "未作答",
+        "作答": (
+            "不會（考生標記不會、未猜題）"
+            if chosen == "unknown"
+            else (chosen + 1 if chosen is not None else "未作答")
+        ),
     }
     if transcript:
         material["逐字稿"] = transcript

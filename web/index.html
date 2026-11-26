@@ -26,6 +26,10 @@
         <section class="catalogPane" aria-label="選擇試卷">
           <div class="catalogControls">
             <div id="levels" class="levelSegmented" role="radiogroup" aria-label="選擇級別"></div>
+            <div id="examModes" class="modeSegmented" role="group" aria-label="選擇作答模式">
+              <button type="button" class="modeBtn active" data-mode="exam" aria-pressed="true" title="依正式考試時限作答，僅提供 1–4 選項">模擬考</button>
+              <button type="button" class="modeBtn" data-mode="practice" aria-pressed="false" title="保留分段計時與聽解流程，作答時多出「不會」選項">練習模式</button>
+            </div>
             <div id="statusFilters" class="filterSegmented" role="group" aria-label="篩選試卷狀態">
               <button type="button" class="filterBtn active" data-filter="all">全部</button>
               <button type="button" class="filterBtn" data-filter="todo">未作答</button>
