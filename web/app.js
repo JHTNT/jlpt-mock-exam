@@ -464,6 +464,7 @@ function renderHistory() {
 
 function home(selected) {
   ticket++;
+  $("finishListening").close();
   closeLightbox();
   if (exam && session && activeTrack) savePosition();
   if (exam && session && session.stage !== "done") save();
@@ -713,6 +714,11 @@ function finishPhase() {
   const unknown = exam.items.slice(lo, hi).filter((_, i) => session.answers[i + lo] === UNKNOWN_CHOICE).length;
   const counts = (blank ? "這一階段還有 " + blank + " 題未答。\n" : "") +
     (unknown ? "另有 " + unknown + " 題標記為「不會」。\n" : "");
+  if (session.stage === "listening") {
+    $("finishMessage").textContent = counts + "確認期間，錄音與倒數會繼續。";
+    $("finishListening").showModal();
+    return;
+  }
   const written = session.stage === "written";
   if (confirm(counts + (written ? "結束筆試並鎖定答案，前往聽解？" : "確定交卷並查看成績？"))) {
     transition(written ? "break" : "done");
@@ -1344,6 +1350,7 @@ function renderLegend() {
 
 function render() {
   if (expire()) return;
+  $("finishListening").close();
   closeLightbox();
   const box = $("question"), map = $("map"), grid = $("deskGrid");
   box.replaceChildren();
@@ -1395,7 +1402,11 @@ function render() {
     lastPassageScroll = 0;
     const wrap = element("div", null, "singleWrap");
     for (let i = first; i < end; i++) answerCard(wrap, i, i === first);
-    if (!listening) navigation(wrap);
+    if (listening) {
+      const nav = element("div", null, "actions");
+      nav.append(button("交卷看成績", finishPhase, "link"));
+      wrap.append(nav);
+    } else navigation(wrap);
     box.append(wrap);
   }
 
@@ -1474,6 +1485,9 @@ for (const btn of document.querySelectorAll(".fontBtn")) {
 }
 
 $("lightboxClose").onclick = closeLightbox;
+$("submitListening").onclick = () => {
+  if (session?.stage === "listening" && !expire()) transition("done");
+};
 $("lightbox").onclick = e => {
   if (e.target === $("lightbox")) closeLightbox();
 };
@@ -1539,7 +1553,7 @@ $("player").ontimeupdate = () => {
 // 鍵盤快捷鍵（作答與檢討時有效，不干擾輸入元件或聽解鎖定流程）
 window.addEventListener("keydown", e => {
   if ($("desk").hidden || !exam || !session) return;
-  if ($("lightbox").open) return;
+  if ($("lightbox").open || $("finishListening").open) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const tag = document.activeElement?.tagName;
   if (e.defaultPrevented || tag === "AUDIO" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;

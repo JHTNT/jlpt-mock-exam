@@ -77,6 +77,7 @@
               <button type="button" class="fontBtn" data-font="lg" title="較大字體" aria-label="較大字體">A+</button>
             </div>
             <span id="clock" class="clockBadge" aria-live="off"></span>
+            <span id="advanceStatus" class="advanceBadge" role="status"></span>
           </div>
         </div>
         <div class="progressTrack" aria-hidden="true">
@@ -92,7 +93,6 @@
         <audio preload="metadata" id="player"></audio>
         <div class="soundControls">
           <button type="button" id="playPause" class="btnPrimary soundBtn">播放</button>
-          <span id="advanceStatus" class="advanceBadge" role="status"></span>
         </div>
       </div>
 
@@ -110,6 +110,15 @@
       </div>
     </section>
   </main>
+
+  <dialog id="finishListening" class="finishDialog" aria-labelledby="finishTitle" aria-describedby="finishMessage">
+    <h2 id="finishTitle">確定交卷並查看成績？</h2>
+    <p id="finishMessage"></p>
+    <form method="dialog" class="actions">
+      <button autofocus>繼續作答</button>
+      <button type="button" id="submitListening" class="primary">確認交卷</button>
+    </form>
+  </dialog>
 
   <!-- 圖片放大檢視視窗 -->
   <dialog id="lightbox" class="lightbox" aria-label="放大檢視題目附圖">

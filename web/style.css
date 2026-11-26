@@ -1762,6 +1762,23 @@ button:disabled {
    附圖放大檢視視窗 (Lightbox)
    ========================================================================== */
 
+.finishDialog {
+  max-inline-size: min(92vw, 26rem);
+  padding: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  color: var(--ink);
+  background: var(--surface);
+  overscroll-behavior: contain;
+}
+.finishDialog h2 { font-size: 1.12rem; }
+.finishDialog p { white-space: pre-line; }
+.finishDialog::backdrop {
+  background: rgba(15, 23, 42, 0.58);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 .lightbox {
   max-inline-size: min(94vw, 1180px);
   max-block-size: 92dvh;
@@ -1860,6 +1877,9 @@ button:disabled {
   .deskGrid {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
+  }
+  .soundBar:has(#playPause:not([hidden])) {
+    position: static;
   }
   .answerSheet {
     position: static;
