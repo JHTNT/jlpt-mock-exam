@@ -414,7 +414,7 @@ function renderHistory() {
   if (doneIds.length) addExportButtons($("exportAllActions"), "複製彙整 AI 文字", "下載彙整 JSON",
     () => historyExport(doneIds, true));
   if (!records.length) {
-    history.append(element("p", "尚無作答紀錄。\n點擊左側試卷即可開始。", "empty"));
+    history.append(element("p", "尚無作答紀錄。\n點選試卷即可開始。", "empty"));
     return;
   }
 

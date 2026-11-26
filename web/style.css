@@ -93,6 +93,11 @@ button, select, input {
   outline-offset: 2px;
 }
 
+h1[tabindex="-1"]:focus:not(:focus-visible),
+h2[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 [hidden] {
   display: none !important;
 }
@@ -1540,7 +1545,8 @@ button:disabled {
 }
 
 .tile.current {
-  box-shadow: inset 0 0 0 2px var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+  border-style: solid;
   border-color: var(--ink);
   font-weight: 700;
 }
@@ -1549,8 +1555,8 @@ button:disabled {
 .tile.unknown::after,
 .tile.wrong::after {
   position: absolute;
-  inset-block-end: 1px;
-  inset-inline-end: 2px;
+  inset-block-end: 2px;
+  inset-inline-end: 3px;
   font: 700 8px/1 var(--sans);
 }
 
@@ -1856,7 +1862,7 @@ button:disabled {
   .deskGrid.hasSplit .answerSheet {
     max-block-size: none;
   }
-  .questionSplit { grid-template-columns: minmax(0, 1fr); }
+  .questionSplit { flex-basis: auto; grid-template-columns: minmax(0, 1fr); }
   .passagePane {
     border-inline-end: 0;
     border-block-end: 1px solid var(--line);
@@ -1865,7 +1871,7 @@ button:disabled {
   .responsePane { max-block-size: none; }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 780px) {
   main {
     inline-size: calc(100% - 20px);
     padding-block: 10px 28px;
@@ -1874,7 +1880,8 @@ button:disabled {
   .paperGrid {
     grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   }
-  .deskGrid {
+  .deskGrid,
+  .deskGrid:has(#answerSheet:not([open])) {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }
@@ -1904,6 +1911,7 @@ button:disabled {
   }
   .tile.answered { text-decoration: underline; }
   .tile.unknown, .legendDot.unknown, .reviewBanner.isUnknown { border: 2px dashed CanvasText; }
+  .tile.current { outline: 2px solid Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {
