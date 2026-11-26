@@ -9,6 +9,7 @@
 </head>
 <body>
   <div id="notice" class="notice" role="status" aria-live="polite">正在讀取題庫…</div>
+  <div id="copyStatus" class="copyStatus" role="status"></div>
 
   <main>
     <!-- 首頁：精簡試卷總覽與作答紀錄 -->
@@ -47,6 +48,10 @@
             <h2 id="historyHeading" tabindex="-1">我的作答紀錄</h2>
             <span id="recordCount" class="countPill">0</span>
           </header>
+          <div id="exportAllBar" class="exportBar" hidden>
+            <strong id="exportAllLabel"></strong>
+            <div id="exportAllActions" class="recordActions"></div>
+          </div>
           <div id="previous" class="recordsList"></div>
         </aside>
       </div>

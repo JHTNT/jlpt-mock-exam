@@ -6,6 +6,8 @@ const fontKey = "jlpt-mock-exam.ui.font";
 const modeKey = "jlpt-mock-exam.ui.mode";
 const UNKNOWN_CHOICE = "unknown";
 const modeLabel = mode => mode === "practice" ? "練習模式" : "模擬考";
+const statusLabels = {correct: "答對", wrong: "答錯", unknown: "不會", blank: "未答"};
+const exportPaperCache = new Map();
 
 let papers = [], exam, session, review = false, activeTrack = "", ticket = 0;
 let releasePaper = null;
@@ -88,6 +90,7 @@ function answerStatus(chosen, answer) {
   if (chosen === UNKNOWN_CHOICE) return "unknown";
   return chosen === answer ? "correct" : "wrong";
 }
+const seconds = ms => ms == null ? null : Math.round(ms / 100) / 10;
 function questionResult(record, item, index) {
   return {status: answerStatus(record.answers?.[index], item.answer),
     timeMs: record.timingEnabled ? record.questionTimes?.[index] ?? null : null};
@@ -404,6 +407,12 @@ function renderHistory() {
     .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0) || b[0].localeCompare(a[0]));
 
   $("recordCount").textContent = String(records.length);
+  const doneIds = records.filter(([, saved]) => saved.stage === "done").map(([id]) => id);
+  $("exportAllBar").hidden = !doneIds.length;
+  $("exportAllLabel").textContent = "跨卷彙整匯出（共 " + doneIds.length + " 卷已完成）";
+  $("exportAllActions").replaceChildren();
+  if (doneIds.length) addExportButtons($("exportAllActions"), "複製彙整 AI 文字", "下載彙整 JSON",
+    () => historyExport(doneIds, true));
   if (!records.length) {
     history.append(element("p", "尚無作答紀錄。\n點擊左側試卷即可開始。", "empty"));
     return;
@@ -442,6 +451,7 @@ function renderHistory() {
       restart.id = "restart-" + id;
       actions.append(restart);
     }
+    if (done) addExportButtons(actions, "複製 AI 文字", "下載 JSON", () => historyExport([id], false));
     const remove = button("刪除", () => deleteRecord(id), "link linkDanger");
     remove.id = "delete-" + id;
     actions.append(remove);
@@ -553,6 +563,7 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
       session.questionTimes ||= {};
       session.timingEnabled = true;
     }
+    exportPaperCache.delete(id);
     session.questionKeys = keys;
     if (session.stage === "practice" && writtenMinutes) {
       session.stage = "written";
@@ -816,16 +827,18 @@ function explanationPanel(item, chosen) {
   return panel;
 }
 
+function blankLabel(questionType, identity) {
+  const match = questionType === 23 && String(identity).match(/\*(\d+)$/);
+  return match ? "空格 " + match[1] : "";
+}
 function buildQuestionHeading(item, index) {
   const head = element("div", null, "questionHead");
   const h2 = element("h2");
   h2.id = "question-" + index;
   h2.tabIndex = -1;
   h2.append(element("span", subjects[item.subject], "subjectBadge"), "第 " + (index + 1) + " 題");
-  if (item.group.questionType === 23) {
-    const blank = String(item.q.identity).match(/\*(\d+)$/);
-    if (blank) h2.append(element("span", "空格 " + blank[1], "blankPill"));
-  }
+  const blank = blankLabel(item.group.questionType, item.q.identity);
+  if (blank) h2.append(element("span", blank, "blankPill"));
   head.append(h2);
   if (review && session.stage === "done" && session.timingEnabled)
     head.append(element("span", "耗時 " + formatDuration(session.questionTimes?.[index]), "timePill"));
@@ -984,6 +997,207 @@ function navigation(container) {
    成績通知書與中場休息畫面
    ========================================================================== */
 
+/* ---------- 已交卷紀錄匯出 ---------- */
+function cleanMarkup(markup) {
+  if (!markup) return "";
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  function read(node) {
+    if (node.nodeType === Node.TEXT_NODE) return node.data;
+    if (node.tagName === "BR") return "\n";
+    if (node.tagName === "TR") return Array.from(node.cells, cell => read(cell).trim()).join(" | ") + "\n";
+    const inner = Array.from(node.childNodes, read).join("");
+    if (node.tagName === "U") return "<u>" + inner + "</u>";
+    if (node.tagName === "P" || node.tagName === "DIV") return inner + "\n";
+    return inner;
+  }
+  return read(template.content).replace(/\r\n?/g, "\n").split("\n").map(line => line.trim())
+    .join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function groupByField(rows, field) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row[field])) groups.set(row[field], []);
+    groups.get(row[field]).push(row);
+  }
+  return groups;
+}
+function exportSummary(rows) {
+  const {avgTimeMs, ...stats} = summarizeQuestions(rows);
+  return {...stats, totalTimeSec: seconds(stats.totalTimeMs), avgTimeSec: seconds(avgTimeMs)};
+}
+function groupSummary(rows) {
+  const {answered, totalTimeMs, ...stats} = exportSummary(rows);
+  return stats;
+}
+function buildPaperExportData(paper, record) {
+  if (record?.stage !== "done") throw Error("只能匯出已交卷的作答紀錄。");
+  const timingRecorded = Boolean(record.timingEnabled);
+  const questions = paper.items.map((item, i) => {
+    const ans = record.answers?.[i];
+    const {status, timeMs} = questionResult(record, item, i);
+    const options = item.options.map((opt, j) => ({index: j + 1, text: cleanMarkup(opt)}));
+    const userChoice = ans == null || ans === UNKNOWN_CHOICE ? ans ?? null : ans + 1;
+    return {
+      number: i + 1, subject: subjects[item.subject], questionType: item.group.questionType,
+      identity: item.q.identity ?? null, path: item.path.map(n => n + 1),
+      status, statusLabel: statusLabels[status], userChoice,
+      userChoiceLabel: typeof userChoice === "number" ? String(userChoice) : statusLabels[status],
+      userChoiceText: ans === UNKNOWN_CHOICE ? "不會" : options[ans]?.text ?? null,
+      correctChoice: item.answer + 1, correctChoiceText: options[item.answer]?.text ?? "",
+      timeMs, timeSec: seconds(timeMs), instruction: cleanMarkup(item.group.title) || null,
+      passage: cleanMarkup([item.group.reference, ...item.parents.map(p => p.title)].filter(Boolean).join("\n\n")) || null,
+      prompt: cleanMarkup(item.q.title) || null, options, transcript: cleanMarkup(item.subtitle) || null,
+      images: [item.group, ...item.parents, item.q].map(n => n.image).filter(Boolean)
+    };
+  });
+  const summary = exportSummary(questions);
+  summary.bySubject = Array.from(groupByField(questions, "subject"), ([subject, rows]) =>
+    ({subjectId: subjects.indexOf(subject), subject, ...groupSummary(rows)}));
+  summary.byQuestionType = Array.from(groupByField(questions, "questionType"), ([questionType, rows]) =>
+    ({questionType, subject: rows[0].subject, instruction: rows[0].instruction || "", ...groupSummary(rows)}));
+  return {paperId: paper.id, level: levelOf(paper.id), title: label(paper.id), isVariant: part(paper.id),
+    mode: record.mode === "practice" ? "practice" : "exam", modeLabel: modeLabel(record.mode),
+    completedAt: record.updatedAt ? new Date(record.updatedAt).toISOString() : null, timingRecorded, summary, questions};
+}
+function exportPayload(records, multi) {
+  const meta = {schemaVersion: "1.0", exportType: multi ? "multi_paper" : "single_paper",
+    exportedAt: new Date().toISOString()};
+  if (!multi) return {...meta, paper: records[0]};
+  const questions = records.flatMap(p => p.questions);
+  const {total, totalTimeMs, ...stats} = exportSummary(questions);
+  const byLevel = Array.from(groupByField(records, "level"), ([level, group]) =>
+    ({level, paperCount: group.length, ...groupSummary(group.flatMap(p => p.questions))}));
+  const bySubject = Array.from(groupByField(questions, "subject"), ([subject, rows]) =>
+    ({subjectId: subjects.indexOf(subject), subject, ...groupSummary(rows)}));
+  return {...meta, overallSummary: {paperCount: records.length, totalQuestions: total, ...stats, byLevel, bySubject},
+    papers: records};
+}
+
+async function loadPaperForExport(id) {
+  if (!exportPaperCache.has(id)) {
+    const pending = json("/api/paper/" + id).then(async raw => {
+      const paper = normalize(id, raw);
+      return {paper, keys: await questionKeys(paper.items)};
+    });
+    exportPaperCache.set(id, pending);
+    try { return await pending; }
+    catch (err) { exportPaperCache.delete(id); throw err; }
+  }
+  return exportPaperCache.get(id);
+}
+async function historyExport(ids, multi) {
+  const loaded = await Promise.all(ids.map(loadPaperForExport));
+  // Re-read after fetching: another tab may have restarted or deleted a paper.
+  const records = loaded.map(({paper, keys}) => {
+    const record = loadSaved(paper.id);
+    if (record?.stage === "done" && !restoreRecord(record, keys, paper)) throw Error("已取消匯出。");
+    return buildPaperExportData(paper, record);
+  });
+  return exportPayload(records, multi);
+}
+
+const analysisPrompt = "請用繁體中文分析這份 JLPT 作答紀錄，引用題號與日文線索，指出優先複習的題型與練習方法。\n" +
+  "「答錯」是選錯選項，「不會」是主動放棄猜題，「未答」是留白。請一併比較答對題與各題耗時。" +
+  "耗時只計前景作答時間，共用聽力按題平分；平均耗時只計有紀錄的題目。<u>...</u> 標示題目畫線處。";
+
+function summaryTable(heading, rows) {
+  const lines = ["| " + heading + " | 題數 | 答對 | 答錯 | 不會 | 未答 | 正確率 | 總耗時（秒） | 平均（秒） |",
+    "|---|---:|---:|---:|---:|---:|---:|---:|---:|"];
+  for (const [name, s] of rows) {
+    lines.push("| " + [name, s.total ?? s.totalQuestions, s.correct, s.wrong, s.unknown, s.blank,
+      s.accuracyPct + "%", s.totalTimeSec ?? "未記錄", s.avgTimeSec ?? "未記錄"].join(" | ") + " |");
+  }
+  return lines.join("\n");
+}
+function paperMarkdown(paper) {
+  const s = paper.summary;
+  const blocks = ["## " + paper.level + " " + paper.title + "｜" + paper.modeLabel,
+    summaryTable("整卷", [["全卷", s]]),
+    summaryTable("科目", s.bySubject.map(row => [row.subject, row])),
+    summaryTable("題型", s.byQuestionType.map(row => [row.subject + " " + row.questionType, row]))];
+  for (const q of paper.questions) {
+    const timeLabel = formatDuration(q.timeMs);
+    const blank = blankLabel(q.questionType, q.identity);
+    const choice = typeof q.userChoice === "number" ? "選項 " + q.userChoice + "（" + q.userChoiceText + "）" : q.userChoiceLabel;
+    blocks.push("### 第 " + q.number + " 題｜" + q.subject + "（題型 " + q.questionType + "）｜" +
+      (blank ? blank + "｜" : "") + q.statusLabel + "｜耗時：" + timeLabel,
+      "我的作答：" + choice + "｜正解：選項 " + q.correctChoice + "（" + q.correctChoiceText + "）");
+    if (q.instruction) blocks.push("大題說明：" + q.instruction);
+    if (q.passage) blocks.push("文章／共用材料：\n" + q.passage);
+    if (q.prompt) blocks.push("題幹：" + q.prompt);
+    if (q.images.length) blocks.push("附圖：" + q.images.join(", "));
+    blocks.push("選項：\n\n" + q.options.map(opt => opt.index + ". " + opt.text).join("\n"));
+    if (q.transcript) blocks.push("聽力逐字稿：\n" + q.transcript);
+  }
+  return blocks.join("\n\n");
+}
+function formatSinglePaperMarkdown(paper) {
+  return analysisPrompt + "\n\n" + paperMarkdown(paper);
+}
+function formatMultiPaperMarkdown(payload) {
+  const s = payload.overallSummary;
+  return [analysisPrompt, "## 跨卷彙整（" + s.paperCount + " 卷）", summaryTable("整體", [["全部", s]]),
+    summaryTable("試卷", payload.papers.map(p => [p.level + " " + p.title + "（" + p.modeLabel + "）", p.summary])),
+    summaryTable("級別", s.byLevel.map(row => [row.level, row])),
+    summaryTable("科目", s.bySubject.map(row => [row.subject, row])), ...payload.papers.map(paperMarkdown)].join("\n\n");
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const focus = document.activeElement;
+    const field = element("textarea", null, "clipboardField");
+    field.value = text;
+    field.readOnly = true;
+    document.body.append(field);
+    try {
+      field.select();
+      if (!document.execCommand("copy")) throw Error();
+    } catch {
+      throw Error("無法複製到剪貼簿，請使用「下載 JSON」。");
+    } finally {
+      field.remove();
+      focus?.focus({preventScroll: true});
+    }
+  }
+}
+function downloadRecord(payload) {
+  const file = new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"});
+  const link = element("a");
+  link.href = URL.createObjectURL(file);
+  link.download = payload.paper ? "jlpt-" + payload.paper.paperId + "-record.json" : "jlpt-all-records.json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+let copyStatusTimer;
+function addExportButtons(container, copyLabel, downloadLabel, build) {
+  let buttonTimer;
+  const copy = button(copyLabel, async () => {
+    try {
+      const data = await build();
+      await copyText(data.paper ? formatSinglePaperMarkdown(data.paper) : formatMultiPaperMarkdown(data));
+      $("notice").textContent = "";
+      $("copyStatus").textContent = "✓ 已複製到剪貼簿";
+      copy.textContent = $("copyStatus").textContent;
+      clearTimeout(buttonTimer);
+      buttonTimer = setTimeout(() => { copy.textContent = copyLabel; }, 2000);
+      clearTimeout(copyStatusTimer);
+      copyStatusTimer = setTimeout(() => { $("copyStatus").textContent = ""; }, 2000);
+    } catch (err) { $("notice").textContent = err.message; }
+  });
+  container.append(copy, button(downloadLabel, async () => {
+    try {
+      $("notice").textContent = "";
+      downloadRecord(await build());
+    }
+    catch (err) { $("notice").textContent = err.message; }
+  }));
+}
+
 function score(box) {
   const stats = computeResult();
   // 為舊紀錄補存摘要，讓首頁卡片也能顯示正確率
@@ -1074,7 +1288,13 @@ function score(box) {
       button("重新作答（" + modeLabel(mode) + "）", () => restartPaper(exam.id, mode)))
   );
 
-  sheet.append(header, hero, subjectList, actions);
+  const bar = element("div", null, "exportBar");
+  bar.append(element("strong", "匯出結構化紀錄（含完整題目與耗時，方便貼給 AI 分析）"));
+  const exports = element("div", null, "recordActions");
+  addExportButtons(exports, "複製 AI 分析文字", "下載 JSON",
+    () => exportPayload([buildPaperExportData(exam, session)], false));
+  bar.append(exports);
+  sheet.append(header, hero, subjectList, bar, actions);
   box.append(sheet);
 }
 

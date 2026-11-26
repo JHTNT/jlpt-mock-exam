@@ -184,6 +184,21 @@ button:disabled {
   display: none;
 }
 
+.copyStatus {
+  position: fixed;
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  inset-inline-end: 16px;
+  z-index: 30;
+  pointer-events: none;
+}
+.copyStatus:not(:empty) {
+  padding: 8px 14px;
+  border: 1px solid var(--ok-line);
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
 .notice {
   inline-size: min(1480px, calc(100% - 32px));
   margin: 12px auto 0;
@@ -634,6 +649,20 @@ button:disabled {
   padding: 2px 9px;
   font-size: 0.78rem;
 }
+
+.exportBar {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  margin-block: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.exportBar strong { font-size: 0.84rem; color: var(--ink-2); }
+.exportBar .recordActions { gap: 6px; }
+.scoreSheet .exportBar button { min-block-size: 32px; }
+.clipboardField { position: fixed; inset-block-start: 0; inset-inline-start: -10000px; }
 
 /* ==========================================================================
    考試作答桌 (Modern Minimalist Exam Desk)
@@ -1843,6 +1872,7 @@ button:disabled {
     gap: 8px;
   }
   .shortcutHint { display: none; }
+  .exportBar .recordActions button { min-block-size: 36px; }
 }
 
 @media (forced-colors: active) {
