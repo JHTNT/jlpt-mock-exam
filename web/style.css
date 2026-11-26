@@ -982,14 +982,14 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr) clamp(268px, 25%, 408px);
   }
 
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) {
+  body:has(#desk:not([hidden]) #deskGrid:is(.hasSplit, .hasListeningPicture)) {
     block-size: 100dvh;
     overflow: hidden;
     display: flex;
     flex-direction: column;
   }
 
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) main {
+  body:has(#desk:not([hidden]) #deskGrid:is(.hasSplit, .hasListeningPicture)) main {
     flex: 1 1 0;
     min-block-size: 0;
     display: flex;
@@ -997,20 +997,19 @@ button:disabled {
     padding-block: 16px 14px;
   }
 
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) #desk {
+  body:has(#desk:not([hidden]) #deskGrid:is(.hasSplit, .hasListeningPicture)) #desk {
     flex: 1 1 0;
     min-block-size: 0;
     display: flex;
     flex-direction: column;
   }
 
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) .deskHeader,
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) .soundBar {
+  body:has(#desk:not([hidden]) #deskGrid:is(.hasSplit, .hasListeningPicture)) :is(.deskHeader, .soundBar) {
     flex: 0 0 auto;
     position: static;
   }
 
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) .deskGrid.hasSplit {
+  .deskGrid:is(.hasSplit, .hasListeningPicture) {
     flex: 1 1 0;
     min-block-size: 0;
     align-items: stretch;
@@ -1020,7 +1019,7 @@ button:disabled {
     block-size: 100%;
   }
 
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) .answerSheet {
+  body:has(#desk:not([hidden]) #deskGrid:is(.hasSplit, .hasListeningPicture)) .answerSheet {
     position: static;
     align-self: start;
     max-block-size: 100%;
@@ -1028,9 +1027,75 @@ button:disabled {
     overflow: hidden;
   }
 
-  body:has(#desk:not([hidden]) #deskGrid.hasSplit) .sheetMap {
+  body:has(#desk:not([hidden]) #deskGrid:is(.hasSplit, .hasListeningPicture)) .sheetMap {
     flex: 1 1 0;
     min-block-size: 0;
+  }
+
+  .hasListeningPicture {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .hasListeningPicture .questionSurface {
+    padding: clamp(12px, 1.5vw, 22px);
+    min-block-size: 0;
+  }
+
+  .listeningPage {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    block-size: 100%;
+  }
+
+  .listeningPage > .instruction {
+    margin: 0;
+  }
+
+  .listeningContent {
+    flex: 1 1 0;
+    display: grid;
+    gap: 16px;
+    min-block-size: 0;
+  }
+
+  .listeningContent:has(.listeningFigures) {
+    grid-template-columns: minmax(0, 1.1fr) minmax(16rem, 1fr);
+  }
+
+  .listeningFigures {
+    display: grid;
+    grid-auto-rows: minmax(0, 1fr);
+    gap: 6px;
+    min-block-size: 0;
+  }
+
+  .listeningFigures .figureWrap {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    place-items: center;
+    min-block-size: 0;
+    margin: 0;
+  }
+
+  .listeningFigures .figure {
+    max-block-size: 100%;
+    min-block-size: 0;
+  }
+
+  .listeningContent .questionBlock {
+    min-inline-size: 0;
+    overflow: auto;
+  }
+
+  .listeningContent .choices {
+    margin-block: 8px 0;
+    gap: 6px;
+  }
+
+  .listeningContent .choice {
+    min-block-size: 36px;
+    padding: 5px 9px;
   }
 }
 

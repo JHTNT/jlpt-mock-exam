@@ -953,7 +953,7 @@ function buildChoicesAndReview(container, item, index) {
   }
 }
 
-function answerCard(box, index, showInstruction = true) {
+function answerCard(box, index, showInstruction = true, figures = null) {
   const item = exam.items[index];
   const block = element("div", null, "questionBlock");
   block.append(buildQuestionHeading(item, index));
@@ -961,10 +961,10 @@ function answerCard(box, index, showInstruction = true) {
   if (item.group.reference) block.append(japanese(item.group.reference, "context"));
   for (const parent of item.parents) {
     if (parent.title) block.append(japanese(parent.title, "context"));
-    if (parent.image) block.append(picture(parent.image));
+    if (parent.image) (figures || block).append(picture(parent.image));
   }
   if (item.q.title) block.append(japanese(item.q.title, "promptStem"));
-  if (item.q.image) block.append(picture(item.q.image));
+  if (item.q.image) (figures || block).append(picture(item.q.image));
   buildChoicesAndReview(block, item, index);
   box.append(block);
 }
@@ -1394,15 +1394,17 @@ function renderLegend() {
   legend.append(makeItem("", "未答"));
 }
 
-function render() {
+function render({preserveDialogs = false} = {}) {
   if (expire()) return;
-  $("finishListening").close();
-  closeLightbox();
+  if (!preserveDialogs) {
+    $("finishListening").close();
+    closeLightbox();
+  }
   const box = $("question"), map = $("map"), grid = $("deskGrid");
   box.replaceChildren();
   map.replaceChildren();
   box.classList.remove("splitMode");
-  grid.classList.remove("hasSplit");
+  grid.classList.remove("hasSplit", "hasListeningPicture");
 
   $("examLevelBadge").textContent = levelOf(exam.id);
   $("examTitle").textContent = label(exam.id);
@@ -1423,6 +1425,8 @@ function render() {
   let track = null;
   const listening = stage === "listening";
   const [first, end] = listening ? clipBounds() : [session.index, session.index + 1];
+  const picturePage = listening && desktopDesk.matches && exam.items.slice(first, end)
+    .some(q => q.q.image || q.parents.some(parent => parent.image));
   if (listening || review || stage === "practice") track = item.audio;
   setTrack(track, end - first > 1 ? "第 " + (first + 1) + "～" + end + " 題共用聽力" : variant ? "大題聽力" : "本題聽力");
   updatePlayback();
@@ -1450,10 +1454,27 @@ function render() {
   } else {
     lastPassageKey = null;
     lastPassageScroll = 0;
-    const wrap = element("div", null, "singleWrap");
-    for (let i = first; i < end; i++) answerCard(wrap, i, i === first);
+    const wrap = element("div", null, picturePage ? "listeningPage" : "singleWrap");
+    if (picturePage) {
+      grid.classList.add("hasListeningPicture");
+      if (item.group.title) wrap.append(japanese(item.group.title, "instruction"));
+      const content = element("div", null, "listeningContent");
+      const figures = element("div", null, "listeningFigures");
+      answerCard(content, session.index, false, figures);
+      if (figures.childElementCount) content.prepend(figures);
+      wrap.append(content);
+    } else {
+      for (let i = first; i < end; i++) answerCard(wrap, i, i === first);
+    }
     if (listening) {
       const nav = element("div", null, "actions");
+      if (picturePage && end - first > 1) {
+        const prev = button("← 上一小題", () => jump(session.index - 1));
+        prev.disabled = session.index === first;
+        const next = button("下一小題 →", () => jump(session.index + 1));
+        next.disabled = session.index + 1 === end;
+        nav.append(prev, element("span", (session.index - first + 1) + " / " + (end - first)), next);
+      }
       nav.append(button("交卷看成績", finishPhase, "link"));
       wrap.append(nav);
     } else navigation(wrap);
@@ -1473,7 +1494,7 @@ function render() {
     }
     const tile = button(String(i + 1), () => {
       if (smallScreen.matches) $("answerSheet").open = false;
-      if (listening) $("question-" + i)?.scrollIntoView({block: "start"});
+      if (listening && !picturePage) $("question-" + i)?.scrollIntoView({block: "start"});
       else jump(i);
     }, "tile");
     tile.id = "tile-" + i;
@@ -1494,7 +1515,7 @@ function render() {
     if (review && stage === "done" && session.timingEnabled)
       tile.title += " · 耗時 " + formatDuration(session.questionTimes?.[i]);
     tile.setAttribute("aria-label", "第 " + (i + 1) + " 題，" + (tile.title || (answer == null ? "未作答" : "已答")));
-    if (i >= first && i < end) {
+    if (picturePage ? i === session.index : i >= first && i < end) {
       tile.classList.add("current");
       tile.setAttribute("aria-current", "step");
     }
@@ -1508,6 +1529,10 @@ function render() {
    ========================================================================== */
 
 const smallScreen = matchMedia("(max-width: 780px)");
+const desktopDesk = matchMedia("(min-width: 1021px)");
+desktopDesk.addEventListener("change", () => {
+  if (session?.stage === "listening") render({preserveDialogs: true});
+});
 $("answerSheet").open = !smallScreen.matches;
 smallScreen.addEventListener("change", () => { $("answerSheet").open = !smallScreen.matches; });
 
