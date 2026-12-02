@@ -20,6 +20,10 @@
           <span id="catalogCount" class="metaText"></span>
         </div>
         <span id="progressSummary" class="summaryBadge" hidden></span>
+        <div class="themeControl" role="group" aria-label="畫面配色">
+          <button type="button" data-theme="light" aria-pressed="true">亮白</button>
+          <button type="button" data-theme="paper" aria-pressed="false">紙色</button>
+        </div>
       </header>
 
       <div class="homeLayout">
@@ -28,8 +32,8 @@
           <div class="catalogControls">
             <div id="levels" class="levelSegmented" role="radiogroup" aria-label="選擇級別"></div>
             <div id="examModes" class="modeSegmented" role="group" aria-label="選擇作答模式">
-              <button type="button" class="modeBtn active" data-mode="exam" aria-pressed="true" title="依正式考試時限作答，僅提供 1–4 選項">模擬考</button>
-              <button type="button" class="modeBtn" data-mode="practice" aria-pressed="false" title="可選「不會」，也可將沒把握的題目標記為「不確定」">練習模式</button>
+              <button type="button" class="modeBtn active" data-mode="exam" aria-pressed="true" title="依考試時限作答，可標記「不確定」">模擬考</button>
+              <button type="button" class="modeBtn" data-mode="practice" aria-pressed="false" title="可標記「不確定」，另提供「不會（不猜題）」選項">練習模式</button>
             </div>
             <div id="statusFilters" class="filterSegmented" role="group" aria-label="篩選試卷狀態">
               <button type="button" class="filterBtn active" data-filter="all">全部</button>
@@ -73,6 +77,10 @@
           </div>
 
           <div class="deskRight">
+            <div class="themeControl" role="group" aria-label="畫面配色">
+              <button type="button" data-theme="light" aria-pressed="true">亮白</button>
+              <button type="button" data-theme="paper" aria-pressed="false">紙色</button>
+            </div>
             <div class="fontControl" role="group" aria-label="題目字體大小">
               <button type="button" class="fontBtn" data-font="sm" title="較小字體" aria-label="較小字體">A-</button>
               <button type="button" class="fontBtn" data-font="md" title="標準字體" aria-label="標準字體">A</button>
@@ -87,6 +95,14 @@
         </div>
       </header>
 
+      <div id="reviewBar" hidden>
+        <div class="reviewFilters" role="group" aria-label="檢討題目篩選">
+          <button type="button" data-review="all" aria-pressed="true">全部</button>
+          <button type="button" data-review="needsReview" aria-pressed="false">需複習</button>
+          <button type="button" data-review="wrong" aria-pressed="false">只看錯題</button>
+        </div>
+        <span id="reviewPosition" role="status"></span>
+      </div>
       <div id="sound" class="soundBar" hidden>
         <div class="soundMeta">
           <span class="soundDot" aria-hidden="true"></span>
@@ -95,6 +111,15 @@
         <audio preload="metadata" id="player"></audio>
         <div class="soundControls">
           <button type="button" id="playPause" class="btnPrimary soundBtn">播放</button>
+          <div id="reviewAudio" hidden>
+            <button type="button" data-seek="-5" aria-label="倒退 5 秒">↺ -5s</button>
+            <button type="button" data-seek="5" aria-label="快轉 5 秒">+5s ↻</button>
+            <div class="rateControl" role="group" aria-label="播放速度">
+              <button type="button" data-rate="0.8" aria-pressed="false">0.8x</button>
+              <button type="button" data-rate="1" aria-pressed="true">1.0x</button>
+              <button type="button" data-rate="1.2" aria-pressed="false">1.2x</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -113,19 +138,19 @@
     </section>
   </main>
 
-  <dialog id="finishListening" class="finishDialog" aria-labelledby="finishTitle" aria-describedby="finishMessage">
-    <h2 id="finishTitle">確定交卷並查看成績？</h2>
-    <p id="finishMessage"></p>
+  <dialog id="confirmation" class="finishDialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+    <h1 id="confirmTitle"></h1>
+    <p id="confirmMessage"></p>
     <form method="dialog" class="actions">
-      <button autofocus>繼續作答</button>
-      <button type="button" id="submitListening" class="primary">確認交卷</button>
+      <button id="cancelAction" value="cancel" autofocus>取消</button>
+      <button id="confirmAction" value="confirm" class="primary">確認</button>
     </form>
   </dialog>
 
   <!-- 圖片放大檢視視窗 -->
-  <dialog id="lightbox" class="lightbox" aria-label="放大檢視題目附圖">
+  <dialog id="lightbox" class="lightbox" aria-labelledby="lightboxTitle">
     <div class="lightboxBar">
-      <span class="lightboxCaption">題目附圖（點擊背景或按 Esc 關閉）</span>
+      <h1 id="lightboxTitle" class="lightboxCaption">題目附圖（點擊背景或按 Esc 關閉）</h1>
       <button type="button" id="lightboxClose" class="btnGhost lightboxCloseBtn">關閉 ✕</button>
     </div>
     <div class="lightboxBody">

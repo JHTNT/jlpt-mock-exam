@@ -3,6 +3,7 @@
    ========================================================================== */
 
 :root {
+  color-scheme: light;
   --bg: #f8fafc;
   --surface: #ffffff;
   --subtle: #f1f5f9;
@@ -50,6 +51,36 @@
   background: var(--bg);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+}
+
+:root[data-theme="paper"] {
+  --bg: #f4efe6;
+  --surface: #fbf8f1;
+  --subtle: #ebe4d6;
+  --hover: #f2ece0;
+  --ink: #1f1c18;
+  --ink-2: #4a4339;
+  --ink-3: #635a4d;
+  --line: #c6bdac;
+  --line-strong: #817563;
+  --control-line: var(--line-strong);
+  --accent: #49587d;
+  --accent-hover: #354567;
+  --accent-soft: #e9eaf0;
+  --accent-line: #7c8499;
+  --ok: #306343;
+  --ok-soft: #eaf0e5;
+  --ok-line: #79896d;
+  --warn: #824908;
+  --warn-soft: #f8edcf;
+  --warn-line: #9c7a40;
+  --danger: #993e32;
+  --danger-soft: #f7e9e1;
+  --danger-line: #ab776c;
+}
+
+:root[data-theme="paper"] :is(.fontBtn.active, .modeBtn.active, .levelTab input:checked + .levelTabBox) {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
 :root[data-font="sm"] {
@@ -155,7 +186,7 @@ button:disabled {
 
 .btnGhost {
   background: transparent;
-  border-color: var(--line);
+  border-color: var(--control-line, var(--line));
   color: var(--ink-2);
 }
 
@@ -425,7 +456,7 @@ button:disabled {
   min-block-size: 56px;
   padding: 9px 11px;
   text-align: start;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line, var(--line));
   border-radius: var(--radius-md);
   background: var(--surface);
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
@@ -677,7 +708,8 @@ button:disabled {
   position: sticky;
   inset-block-start: 0;
   z-index: 20;
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--surface);
+  background: color-mix(in oklab, var(--surface) 94%, transparent);
   backdrop-filter: blur(8px);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -738,7 +770,7 @@ button:disabled {
 }
 
 /* 字級調整 */
-.fontControl {
+.fontControl, .themeControl, .rateControl {
   display: inline-flex;
   padding: 2px;
   border-radius: var(--radius-sm);
@@ -746,7 +778,7 @@ button:disabled {
   gap: 2px;
 }
 
-.fontBtn {
+.fontBtn, .themeControl button, .rateControl button {
   min-block-size: 26px;
   min-inline-size: 28px;
   padding: 2px 7px;
@@ -759,7 +791,7 @@ button:disabled {
 }
 
 .fontBtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--surface);
 }
 
 .fontBtn.active {
@@ -767,6 +799,28 @@ button:disabled {
   color: var(--ink);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
+
+:is(.themeControl, .rateControl, .reviewFilters) button[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #ffffff;
+}
+
+#reviewBar, .reviewFilters, #reviewAudio {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+#reviewBar {
+  flex: 0 0 auto;
+  gap: 6px 12px;
+  margin-block-end: 10px;
+}
+
+#reviewPosition { color: var(--ink-2); font-size: 0.85rem; }
+.reviewFilters button, #reviewAudio button { min-block-size: 28px; padding: 3px 8px; }
 
 /* 計時器 */
 .clockBadge:empty {
@@ -843,6 +897,8 @@ button:disabled {
 }
 
 .soundBar audio {
+  min-inline-size: 0;
+  max-inline-size: 100%;
   flex: 1 1 300px;
   block-size: 34px;
 }
@@ -1449,6 +1505,32 @@ label.uncertainty {
   justify-content: space-between;
   gap: 8px;
 }
+.explanationHeader .mutedText:empty { display: none; }
+.explanationBody h3 { font-size: 0.95rem; margin-block: 0.8em 0.25em; }
+.explanationBody h3:first-child { margin-block-start: 0; }
+.explanationBody p { margin-block: 0.25em; }
+.jpInline { font-family: var(--jp-font); }
+.optionComparison { list-style: none; margin: 0; padding: 0; }
+.optionComparison li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-block: 4px;
+  padding: 6px 8px;
+  background: var(--surface);
+  border-inline-start: 3px solid var(--line);
+}
+.optionComparison .correct { background: var(--ok-soft); border-color: var(--ok); }
+.optionComparison .wrong { background: var(--danger-soft); border-color: var(--danger); }
+.optionNumber {
+  min-inline-size: 1.55em;
+  text-align: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+}
+.optionState { flex: none; font-size: 0.78rem; }
+.correct .optionState { color: var(--ok); }
+.wrong .optionState { color: var(--danger); }
 
 .explanationTitle {
   color: var(--accent);
@@ -1604,7 +1686,7 @@ label.uncertainty {
   min-block-size: 30px;
   padding: 2px 0;
   border-radius: 5px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line, var(--line));
   background: var(--surface);
   font: 600 0.8rem/1 var(--sans);
   color: var(--ink-2);
@@ -1633,6 +1715,13 @@ label.uncertainty {
   border-style: solid;
   border-color: var(--ink);
   font-weight: 700;
+}
+
+.tile.isFilteredOut {
+  color: var(--ink-3);
+  background: var(--bg);
+  border: 1px dashed var(--line-strong);
+  font-weight: 400;
 }
 
 .tile.correct::after,
@@ -1872,14 +1961,16 @@ label.uncertainty {
   border-radius: var(--radius-lg);
   color: var(--ink);
   background: var(--surface);
-  overscroll-behavior: contain;
 }
-.finishDialog h2 { font-size: 1.12rem; }
+.finishDialog h1 { font-size: 1.12rem; }
 .finishDialog p { white-space: pre-line; }
-.finishDialog::backdrop {
-  background: rgba(15, 23, 42, 0.58);
+.finishDialog .destructive { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+.finishDialog .destructive:hover { background: var(--danger); text-decoration: underline; }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
+  background: rgba(15, 23, 42, 0.58);
 }
 
 .lightbox {
@@ -1907,7 +1998,7 @@ label.uncertainty {
   background: var(--bg);
 }
 
-.lightboxCaption { font-size: 0.82rem; color: var(--ink-2); }
+.lightboxCaption { margin: 0; font-size: 0.82rem; font-weight: 500; color: var(--ink-2); }
 .lightboxCloseBtn { min-block-size: 28px; padding: 3px 9px; font-size: 0.8rem; }
 
 .lightboxBody {
@@ -2000,6 +2091,11 @@ label.uncertainty {
 }
 
 @media (forced-colors: active) {
+  :is(.themeControl, .rateControl, .reviewFilters) button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    text-decoration: underline;
+  }
   .levelTab input:checked + .levelTabBox,
   .modeBtn.active,
   .tile.current,

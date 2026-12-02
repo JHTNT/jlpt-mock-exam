@@ -4,7 +4,9 @@ import json
 import re
 import sqlite3
 import threading
+from concurrent.futures import Future
 from contextlib import closing
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -86,14 +88,54 @@ def question_content(bank, paper, path, chosen):
     return content
 
 
-def generate(api_key, model, content):
+def completed_text(result, deltas=""):
+    if result.get("status") == "incomplete":
+        reason = (result.get("incomplete_details") or {}).get("reason")
+        if reason == "max_output_tokens":
+            raise ExplanationError(502, "解析已達模型輸出 token 上限，未能完成。")
+        raise ExplanationError(502, "OpenAI 未完成解析，請重試。")
+    text = "\n".join(
+        part["text"]
+        for item in result.get("output", [])
+        for part in item.get("content", [])
+        if part.get("type") == "output_text"
+    ).strip() or deltas.strip()
+    if result.get("status") != "completed" or not text:
+        raise ExplanationError(502, "OpenAI 未回傳完整解析，請重試。")
+    return text
+
+
+def stream_text(response, emit):
+    chunks = []
+    data = []
+    for raw in response:
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if line.startswith("data:"):
+            data.append(line[5:].lstrip(" "))
+        elif not line and data:
+            event = json.loads("\n".join(data))
+            data.clear()
+            kind = event["type"]
+            if kind == "response.output_text.delta":
+                chunks.append(event["delta"])
+                emit({"delta": event["delta"]})
+            elif kind in {"response.completed", "response.incomplete"}:
+                return completed_text(event["response"], "".join(chunks))
+            elif kind in {"error", "response.failed"}:
+                raise ExplanationError(502, "OpenAI 解析失敗，請重試。")
+    raise ExplanationError(502, "解析串流提前結束，請重試。")
+
+
+def generate(api_key, model, content, emit=None):
     payload = {
         "model": model,
         "instructions": INSTRUCTIONS,
         "store": False,
         "input": [{"role": "user", "content": content}],
-        "max_output_tokens": 1400,
+        "max_output_tokens": 8192,
     }
+    if emit:
+        payload["stream"] = True
     request = Request(
         "https://api.openai.com/v1/responses",
         data=json.dumps(payload).encode(),
@@ -103,8 +145,10 @@ def generate(api_key, model, content):
         },
     )
     try:
-        with urlopen(request, timeout=60) as response:
-            result = json.load(response)
+        with urlopen(request, timeout=90) as response:
+            if emit:
+                return stream_text(response, emit)
+            return completed_text(json.load(response))
     except HTTPError as exc:
         messages = {
             401: "OpenAI 金鑰無效，請檢查 .env 的 OPENAI_API_KEY。",
@@ -115,25 +159,17 @@ def generate(api_key, model, content):
         raise ExplanationError(
             502, messages.get(exc.code, f"OpenAI 回應 HTTP {exc.code}，請稍後重試。")
         ) from exc
-    except (OSError, ValueError) as exc:
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ExplanationError(502, "無法取得 OpenAI 回應，請稍後重試。") from exc
-    text = "\n".join(
-        part["text"]
-        for item in result.get("output", [])
-        for part in item.get("content", [])
-        if part.get("type") == "output_text"
-    ).strip()
-    if result.get("status") != "completed" or not text:
-        raise ExplanationError(502, "OpenAI 未回傳完整解析，請重試。")
-    return text
 
 
 class Explanations:
     def __init__(self, database):
         self.database = database
         self.lock = threading.Lock()
+        self.pending = {}
 
-    def lookup(self, bank, args, model, api_key):
+    def lookup(self, bank, args, model, api_key, emit=None):
         content = question_content(
             bank, args.get("paper"), args.get("path"), args.get("chosen")
         )
@@ -141,27 +177,37 @@ class Explanations:
             json.dumps([model, INSTRUCTIONS, content], ensure_ascii=False).encode()
         ).hexdigest()
         with closing(sqlite3.connect(self.database)) as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS explanations (key TEXT PRIMARY KEY, text TEXT NOT NULL)"
-            )
-
-            def cached():
+            with self.lock:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS explanations (key TEXT PRIMARY KEY, text TEXT NOT NULL)"
+                )
                 row = db.execute(
                     "SELECT text FROM explanations WHERE key = ?", (key,)
                 ).fetchone()
-                return row[0] if row else None
-
-            text = cached()
-            if text or args.get("generate") is not True:
-                return text
-            if not api_key:
-                raise ExplanationError(
-                    503, "請先在專案 .env 填入 OPENAI_API_KEY，再按重試。"
-                )
-            with self.lock:
-                text = cached()
-                if text is None:
-                    text = generate(api_key, model, content)
+                if row or args.get("generate") is not True:
+                    return row[0] if row else None
+                if not api_key:
+                    raise ExplanationError(503, "請先在專案 .env 填入 OPENAI_API_KEY，再按重試。")
+                owner = key not in self.pending
+                if owner:
+                    self.pending[key] = Future()
+                pending = self.pending[key]
+            if not owner:
+                if emit:
+                    emit({"status": "thinking"})
+                return pending.result()
+            try:
+                if emit:
+                    emit({"status": "thinking"})
+                text = generate(api_key, model, content, emit)
+                with self.lock:
                     db.execute("INSERT INTO explanations VALUES (?, ?)", (key, text))
                     db.commit()
+                pending.set_result(text)
                 return text
+            except Exception as exc:
+                pending.set_exception(exc)
+                raise
+            finally:
+                with self.lock:
+                    del self.pending[key]

@@ -86,6 +86,12 @@ def byte_range(header, size):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        try:
+            self.explain()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def explain(self):
         if self.path != "/api/explanation":
             self.send_error(404)
             return
@@ -97,6 +103,24 @@ class Handler(BaseHTTPRequestHandler):
         ):
             self.send_error(403)
             return
+        streaming = disconnected = False
+
+        def emit(event):
+            nonlocal streaming, disconnected
+            if disconnected:
+                return
+            try:
+                if not streaming:
+                    streaming = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode())
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                disconnected = True
+
         try:
             if self.headers.get_content_type() != "application/json":
                 raise ExplanationError(415, "請使用 JSON 格式。")
@@ -110,8 +134,9 @@ class Handler(BaseHTTPRequestHandler):
             text = self.server.explanations.lookup(
                 self.server.bank,
                 args,
-                config.get("OPENAI_MODEL") or "gpt-4.1-mini",
+                config.get("OPENAI_MODEL") or "gpt-6.2-sol",
                 config.get("OPENAI_API_KEY"),
+                emit if args.get("generate") is True and args.get("stream") is True else None,
             )
             status, result = 200, {"explanation": text}
         except ExplanationError as exc:
@@ -120,6 +145,9 @@ class Handler(BaseHTTPRequestHandler):
             status, result = 400, {"error": "請求資料無法讀取。"}
         except (sqlite3.Error, OSError):
             status, result = 500, {"error": "本機設定、題庫或解析快取無法讀寫。"}
+        if streaming:
+            emit({"done": True, **result} if status == 200 else result)
+            return
         data = json.dumps(result, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -159,9 +187,25 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
             return
-        size = bank.archive.getinfo(member).file_size if member else len(data)
+        etag = None
+        if member:
+            info = bank.archive.getinfo(member)
+            size = info.file_size
+            etag = f'"{info.CRC:08x}-{size:x}"'
+            tags = self.headers.get("If-None-Match", "").split(",")
+            if "Range" not in self.headers and any(
+                tag.strip().removeprefix("W/") in {etag, "*"} for tag in tags
+            ):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+        else:
+            size = len(data)
         status, start, end = 200, 0, size - 1
-        if audio and "Range" in self.headers:
+        if_range = self.headers.get("If-Range")
+        if audio and "Range" in self.headers and (if_range is None or if_range.strip() == etag):
             try:
                 start, end = byte_range(self.headers["Range"], size)
             except ValueError:
@@ -176,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Cache-Control", "no-cache")
+        if etag:
+            self.send_header("ETag", etag)
         if audio:
             self.send_header("Accept-Ranges", "bytes")
         if status == 206:
