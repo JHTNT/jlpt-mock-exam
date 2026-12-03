@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import threading
+import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
@@ -235,6 +236,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open-browser", action="store_true", help="Open the exam in the default browser")
     args = parser.parse_args()
     try:
         with zipfile.ZipFile(args.zip or configured_bank()) as archive:
@@ -244,10 +246,10 @@ if __name__ == "__main__":
             with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
                 server.bank = bank
                 server.explanations = Explanations(ROOT / "explanations.sqlite3")
-                print(
-                    f"http://127.0.0.1:{server.server_port} | {len(bank.papers)} papers",
-                    flush=True,
-                )
+                url = f"http://127.0.0.1:{server.server_port}"
+                print(f"{url} | {len(bank.papers)} papers", flush=True)
+                if args.open_browser:
+                    webbrowser.open(url)
                 server.serve_forever()
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"{exc}\n")
