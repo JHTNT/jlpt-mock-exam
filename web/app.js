@@ -219,8 +219,14 @@ async function json(url) {
 /* ---------- 題庫正規化與雜湊驗證 ---------- */
 function normalize(id, raw) {
   const items = [];
+  const paperCode = id.slice(0, 7).replace("-", "") + levelOf(id);
+  const splitVocabulary = Boolean(officialMinutes[levelOf(id)].vocabulary);
+  const writtenCounts = {written: 0, grammarReading: 0};
+  let listeningGroup = 0;
   for (const [section, group] of raw.sections.entries()) {
     const subject = Math.floor(group.questionType / 10);
+    const writtenPart = splitVocabulary && subject > 1 ? "grammarReading" : "written";
+    if (subject === 4) listeningGroup++;
     // Variant papers can lack shared passages. Keep standalone language items
     // and listening items with printed, pictured or explicitly spoken options.
     if (part(id) && !(subject === 1 || [21, 22].includes(group.questionType) || subject === 4)) continue;
@@ -229,6 +235,18 @@ function normalize(id, raw) {
       if (q.questions) {
         q.questions.forEach((child, i) => visit(child, [...parents, q], [...path, i]));
         return;
+      }
+      let paperRef;
+      if (subject === 4) {
+        // The top-level listening prompt can contain multiple answer rows.
+        paperRef = {group: listeningGroup, number: path[1] + 1};
+        if (parents.at(-1)?.questions.length > 1) paperRef.subNumber = path.at(-1) + 1;
+      } else {
+        // Reused questions can list the printed number for more than one paper.
+        const identity = Array.isArray(q.identity) ? q.identity.find(v => v.startsWith(paperCode)) : q.identity;
+        const printed = identity?.match(/\*(\d+)$/);
+        writtenCounts[writtenPart]++;
+        paperRef = {number: printed ? Number(printed[1]) : writtenCounts[writtenPart]};
       }
       const chain = [...parents, q];
       let options = q.options || [];
@@ -239,7 +257,7 @@ function normalize(id, raw) {
         options = Array.from({length: Number(match[1])}, (_, i) => String(i + 1));
       }
       if (!options.length) return;
-      items.push({section, subject, group, parents, q, path, options, answer: Number(q.answer),
+      items.push({section, subject, group, parents, q, path, paperRef, options, answer: Number(q.answer),
         audio: chain.find(v => v.audio)?.audio, subtitle: chain.find(v => v.subtitle)?.subtitle});
     }
     group.questions.forEach((q, i) => visit(q, [], [section, i]));
@@ -1055,18 +1073,19 @@ function explanationPanel(item, chosen) {
   return panel;
 }
 
-function blankLabel(questionType, identity) {
-  const match = questionType === 23 && String(identity).match(/\*(\d+)$/);
-  return match ? "空格 " + match[1] : "";
+function paperNumber(ref) {
+  return ref.subNumber ? ref.number + "(" + ref.subNumber + ")" : String(ref.number);
+}
+function questionLabel(ref) {
+  return ref.group ? "問題 " + ref.group + "・" + paperNumber(ref) + " 番" : "第 " + ref.number + " 題";
 }
 function buildQuestionHeading(item, index) {
   const head = element("div", null, "questionHead");
   const h2 = element("h2");
   h2.id = "question-" + index;
   h2.tabIndex = -1;
-  h2.append(element("span", subjects[item.subject], "subjectBadge"), "第 " + (index + 1) + " 題");
-  const blank = blankLabel(item.group.questionType, item.q.identity);
-  if (blank) h2.append(element("span", blank, "blankPill"));
+  h2.append(element("span", subjects[item.subject], "subjectBadge"), questionLabel(item.paperRef));
+  if (item.group.questionType === 23) h2.append(element("span", "空格 " + item.paperRef.number, "blankPill"));
   head.append(h2);
   if (!review) {
     const label = element("label", null, "uncertainty");
@@ -1250,7 +1269,7 @@ function updateReviewBar() {
     btn.textContent = labels[filter] + "（" + indices.length + "）";
     btn.setAttribute("aria-pressed", String(filter === reviewFilter));
     if (filter === reviewFilter)
-      $("reviewPosition").textContent = "第 " + (indices.indexOf(session.index) + 1) + " / " + indices.length + " 題";
+      $("reviewPosition").textContent = "檢討進度 " + (indices.indexOf(session.index) + 1) + " / " + indices.length;
   }
 }
 
@@ -1356,7 +1375,7 @@ function buildPaperExportData(paper, record) {
     const material = exportQuestionMaterial(item);
     const userChoice = ans == null || ans === UNKNOWN_CHOICE ? ans ?? null : ans + 1;
     return {
-      ...material, number: i + 1, path: item.path.map(n => n + 1),
+      ...material, number: i + 1, paperRef: item.paperRef, path: item.path.map(n => n + 1),
       status, statusLabel: statusLabels[status], userChoice, ...(record.uncertain?.[i] ? {uncertain: true} : {}),
       userChoiceLabel: typeof userChoice === "number" ? String(userChoice) : statusLabels[status],
       userChoiceText: ans === UNKNOWN_CHOICE ? "不會" : material.options[ans]?.text ?? null,
@@ -1438,7 +1457,7 @@ async function importPaperRecord(source) {
     answers: {}, questionKeys: keys, timingEnabled: source.timingRecorded, questionTimes: {}};
   const matched = new Set();
   for (const [row, q] of source.questions.entries()) {
-    const where = id + " 第 " + (row + 1) + " 題";
+    const where = id + " 匯入檔第 " + (row + 1) + " 筆題目";
     if (!Array.isArray(q?.options) || !q.options.every(opt => opt && typeof opt.text === "string")) {
       throw Error(where + " 的選項格式無效。");
     }
@@ -1555,10 +1574,10 @@ function paperMarkdown(paper) {
     summaryTable("題型", s.byQuestionType.map(row => [row.subject + " " + row.questionType, row]))];
   for (const q of paper.questions) {
     const timeLabel = formatDuration(q.timeMs);
-    const blank = blankLabel(q.questionType, q.identity);
+    const blank = q.questionType === 23 ? "空格 " + q.paperRef.number + "｜" : "";
     const choice = typeof q.userChoice === "number" ? "選項 " + q.userChoice + "（" + q.userChoiceText + "）" : q.userChoiceLabel;
-    blocks.push("### 第 " + q.number + " 題｜" + q.subject + "（題型 " + q.questionType + "）｜" +
-      (blank ? blank + "｜" : "") + q.statusLabel + (q.uncertain ? "｜作答時不確定" : "") + "｜耗時：" + timeLabel,
+    blocks.push("### " + questionLabel(q.paperRef) + "｜" + q.subject + "（題型 " + q.questionType + "）｜" +
+      blank + q.statusLabel + (q.uncertain ? "｜作答時不確定" : "") + "｜耗時：" + timeLabel,
       "我的作答：" + choice + "｜正解：選項 " + q.correctChoice + "（" + q.correctChoiceText + "）");
     if (q.instruction) blocks.push("大題說明：" + q.instruction);
     if (q.passage) blocks.push("文章／共用材料：\n" + q.passage);
@@ -1805,7 +1824,8 @@ function updateAnswerTile(tile, index) {
   tile.classList.toggle("isFilteredOut", review && !matchesReview(index, reviewFilter));
   tile.title = (answered && !review ? "已答" : statusLabels[status]) + (marked ? " · 不確定" : "");
   if (review && session.timingEnabled) tile.title += " · 耗時 " + formatDuration(session.questionTimes?.[index]);
-  tile.setAttribute("aria-label", "第 " + (index + 1) + " 題，" + tile.title);
+  const item = exam.items[index];
+  tile.setAttribute("aria-label", subjects[item.subject] + " " + questionLabel(item.paperRef) + "，" + tile.title);
 }
 
 function render({preserveDialogs = false} = {}) {
@@ -1842,7 +1862,8 @@ function render({preserveDialogs = false} = {}) {
   const picturePage = listening && desktopDesk.matches && exam.items.slice(first, end)
     .some(q => q.q.image || q.parents.some(parent => parent.image));
   if (listening || review || stage === "practice") track = item.audio;
-  setTrack(track, end - first > 1 ? "第 " + (first + 1) + "～" + end + " 題共用聽力" : variant ? "大題聽力" : "本題聽力");
+  setTrack(track, end - first > 1 ? "問題 " + item.paperRef.group + "・" + paperNumber(exam.items[first].paperRef) +
+    "～" + paperNumber(exam.items[end - 1].paperRef) + " 番共用聽力" : variant ? "大題聽力" : "本題聽力");
   updatePlayback();
   $("countdownControl").hidden = !session.deadline && !listening;
   showTime();
@@ -1901,14 +1922,16 @@ function render({preserveDialogs = false} = {}) {
   updateAnsweredCount();
   renderLegend();
 
-  let subject = null, tiles;
+  let mapLabel, tiles;
   for (let i = lo; i < hi; i++) {
-    if (subject !== exam.items[i].subject) {
-      subject = exam.items[i].subject;
+    const {subject, paperRef} = exam.items[i];
+    const heading = subjects[subject] + (paperRef.group ? "・問題 " + paperRef.group : "");
+    if (mapLabel !== heading) {
+      mapLabel = heading;
       tiles = element("div", null, "tiles");
-      map.append(element("p", subjects[subject], "mapLabel"), tiles);
+      map.append(element("p", heading, "mapLabel"), tiles);
     }
-    const tile = button(String(i + 1), () => {
+    const tile = button(paperNumber(paperRef), () => {
       if (review && !matchesReview(i, reviewFilter)) reviewFilter = "all";
       if (smallScreen.matches) $("answerSheet").open = false;
       if (listening && !picturePage) $("question-" + i)?.scrollIntoView({block: "start"});
