@@ -32,6 +32,7 @@ let statusFilter = "all";
 let reviewFilter = "all";
 let playbackRate = 1;
 let practicePlayback = null;
+let playbackFailed = false;
 let isOpening = false;
 let lastPassageKey = null;
 let lastPassageScroll = 0;
@@ -234,7 +235,6 @@ function normalize(id, raw) {
     if (part(id) && !(subject === 1 || [21, 22].includes(group.questionType) || subject === 4)) continue;
     function visit(q, parents, path) {
       if (!q) return;
-      if (subject === 4 && q.audio) clips.add(q.audio);
       if (q.questions) {
         q.questions.forEach((child, i) => visit(child, [...parents, q], [...path, i]));
         return;
@@ -260,8 +260,10 @@ function normalize(id, raw) {
         options = Array.from({length: Number(match[1])}, (_, i) => String(i + 1));
       }
       if (!options.length) return;
-      items.push({section, subject, group, parents, q, path, paperRef, options, answer: Number(q.answer),
-        audio: chain.find(v => v.audio)?.audio, subtitle: chain.find(v => v.subtitle)?.subtitle});
+      const item = {section, subject, group, parents, q, path, paperRef, options, answer: Number(q.answer),
+        audio: chain.find(v => v.audio)?.audio, subtitle: chain.find(v => v.subtitle)?.subtitle};
+      items.push(item);
+      if (subject === 4 && item.audio) clips.add(item.audio);
     }
     group.questions.forEach((q, i) => visit(q, [], [section, i]));
   }
@@ -356,6 +358,13 @@ function recordStatus(saved) {
   return saved.stage === "done" ? "done" : "active";
 }
 
+function activeProgress(saved) {
+  const answered = Object.keys(saved.answers || {}).length;
+  const total = saved.total || saved.result?.total;
+  const next = {grammarBreak: " · 待文法・讀解", break: " · 待聽解", listening: " · 待聽解"};
+  return "作答中 " + answered + (total ? "/" + total : " 題") + (next[saved.stage] || "");
+}
+
 /* ==========================================================================
    首頁渲染：級別分頁、狀態篩選、年份分組試卷卡片、我的作答紀錄
    ========================================================================== */
@@ -438,8 +447,6 @@ function renderPaperCards() {
   for (const id of visible) {
     const saved = loadSaved(id);
     const status = recordStatus(saved);
-    const answered = saved ? Object.keys(saved.answers || {}).length : 0;
-    const total = saved?.total || saved?.result?.total || null;
 
     const tile = element(
       "button",
@@ -468,9 +475,9 @@ function renderPaperCards() {
     if (status === "done") {
       statusText = saved?.result
         ? saved.result.accuracy + "%（" + saved.result.correct + "/" + saved.result.total + "）"
-        : "已交卷 · " + answered + " 題";
+        : "已交卷 · " + Object.keys(saved.answers || {}).length + " 題";
     } else if (status === "active") {
-      statusText = "作答中 " + answered + (total ? "/" + total : " 題");
+      statusText = activeProgress(saved);
     } else {
       statusText = part(id) ? "部分試題" : "未作答";
     }
@@ -504,8 +511,6 @@ function renderHistory() {
 
   for (const [id, saved] of records) {
     const done = saved.stage === "done";
-    const answered = Object.keys(saved.answers || {}).length;
-    const total = saved.total || saved.result?.total;
 
     const row = element("div", null, "historyItem");
     const seal = element("span", levelOf(id), "gradeTag " + (done ? "done" : "active"));
@@ -516,9 +521,9 @@ function renderHistory() {
     if (done) {
       detail = saved.result
         ? "已交卷 · " + saved.result.accuracy + "%（" + saved.result.correct + "/" + saved.result.total + "）"
-        : "已交卷 · 已答 " + answered + " 題";
+        : "已交卷 · 已答 " + Object.keys(saved.answers || {}).length + " 題";
     } else {
-      detail = "作答中 · " + answered + (total ? " / " + total : "") + " 題";
+      detail = activeProgress(saved);
     }
     if (saved.mode === "practice") detail = "練習 · " + detail;
     info.append(element("strong", label(id)), element("small", detail));
@@ -548,6 +553,7 @@ function renderHistory() {
 
 function home(selected) {
   ticket++;
+  window.removeEventListener("beforeunload", confirmListeningUnload);
   cancelConfirmation();
   closeLightbox();
   if (exam && session && activeTrack) savePosition();
@@ -731,11 +737,13 @@ function setTrack(path, title = "") {
   if (player.playbackRate !== playbackRate) player.playbackRate = playbackRate;
   player.controls = !locked;
   player.hidden = locked;
+  $("sound").classList.toggle("isListening", locked && Boolean(src));
   $("reviewAudio").hidden = locked || !src;
   $("soundLabel").textContent = title;
   $("advanceStatus").textContent = "";
   if (src === activeTrack) return;
   practicePlayback = null;
+  playbackFailed = false;
   activeTrack = src;
   player.pause();
   player.removeAttribute("src");
@@ -752,19 +760,47 @@ function setTrack(path, title = "") {
 function playClip() {
   const src = activeTrack;
   if (!src || session?.stage !== "listening" || session.advanceAt) return;
-  $("notice").textContent = "";
-  $("player").play().catch(err => {
-    if (src === activeTrack && err.name !== "AbortError")
-      $("notice").textContent = "音訊未能播放，請按播放鍵重試。";
+  const record = session, player = $("player");
+  playbackFailed = false;
+  if (player.error) {
+    const position = player.currentTime;
+    player.load();
+    player.currentTime = position;
+  }
+  player.play().catch(err => {
+    if (session !== record || session.stage !== "listening" || src !== activeTrack) return;
+    if (err.name !== "AbortError") playbackFailed = true;
+    updatePlayback();
   });
+  updatePlayback();
 }
 
 function updatePlayback() {
-  const paused = $("player").paused;
-  $("playPause").hidden = session?.stage !== "listening" ||
-    (session.mode !== "practice" && (!paused || Boolean(session.advanceAt)));
-  $("playPause").textContent = paused ? "▶ 播放" : "❚❚ 暫停";
-  $("playPause").disabled = Boolean(session?.advanceAt);
+  const listening = session?.stage === "listening", player = $("player");
+  const retry = playbackFailed || Boolean(player.error);
+  const button = $("playPause");
+  button.disabled = Boolean(session?.advanceAt);
+  button.hidden = !listening || (session.mode !== "practice" && (button.disabled || (!player.paused && !retry)));
+  button.textContent = retry ? "重試播放" : player.paused ? "▶ 播放" : "❚❚ 暫停";
+  const playing = listening && !retry && !player.paused && !player.ended && player.readyState >= player.HAVE_FUTURE_DATA;
+  $("sound").classList.toggle("isPlaying", playing);
+  let status = "";
+  if (listening) {
+    if (session.advanceAt || player.ended) status = "已播畢";
+    else if (retry) status = "播放失敗";
+    else if (playing) status = "播放中";
+    else if (!player.paused || !player.readyState) status = "讀取音訊中…";
+    else status = player.currentTime ? "已暫停" : "準備播放";
+  }
+  if ($("soundStatus").textContent !== status) $("soundStatus").textContent = status;
+  updateSoundTime();
+}
+
+function updateSoundTime() {
+  const seconds = Math.floor($("player").currentTime || 0);
+  const value = session?.stage === "listening"
+    ? String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0") : "";
+  if ($("soundTime").textContent !== value) $("soundTime").textContent = value;
 }
 
 function updateListeningCountdown() {
@@ -781,6 +817,8 @@ function updateListeningCountdown() {
 
 function setStage(stage, index) {
   session.stage = stage;
+  if (stage === "listening") window.addEventListener("beforeunload", confirmListeningUnload);
+  else window.removeEventListener("beforeunload", confirmListeningUnload);
   if (stage === "done") session.updatedAt = Date.now();
   const minutes = exam.minutes[stage];
   session.deadline = minutes ? Date.now() + minutes * 60000 : null;
@@ -834,7 +872,7 @@ function tick() {
 
 function showTime() {
   const clock = $("clock");
-  if (!session.deadline || !showCountdown.checked) {
+  if (!session.deadline || session.advanceAt || !showCountdown.checked) {
     clock.textContent = "";
     clock.classList.remove("warn", "urgent");
     return;
@@ -1112,6 +1150,8 @@ function buildQuestionHeading(item, index) {
   h2.id = "question-" + index;
   h2.tabIndex = -1;
   h2.append(element("span", subjects[item.subject], "subjectBadge"), questionLabel(item.paperRef));
+  if (session.stage === "listening" && item.paperRef.subNumber === 1 && item.parents.at(-1)?.questions.length === 2)
+    h2.append(element("span", "本題共有兩道小題", "blankPill"));
   if (item.group.questionType === 23) h2.append(element("span", "空格 " + item.paperRef.number, "blankPill"));
   head.append(h2);
   if (!review) {
@@ -1784,6 +1824,7 @@ function score(box) {
 
 async function prepareListening(start, timing) {
   const paper = exam;
+  const isCurrent = () => start.isConnected && exam === paper;
   start.disabled = true;
   timing.textContent = "正在讀取錄音時長…";
   const probe = new Audio();
@@ -1791,7 +1832,7 @@ async function prepareListening(start, timing) {
   try {
     const lengths = [];
     for (const path of paper.listeningTracks) {
-      if (!start.isConnected) return;
+      if (!isCurrent()) return;
       const duration = await new Promise((resolve, reject) => {
         probe.onloadedmetadata = () => resolve(probe.duration);
         probe.onerror = reject;
@@ -1800,7 +1841,7 @@ async function prepareListening(start, timing) {
       if (!Number.isFinite(duration) || duration <= 0) throw Error();
       lengths.push(Math.ceil(duration * 1000));
     }
-    if (!start.isConnected) return;
+    if (!isCurrent()) return;
     if (!lengths.length) throw Error();
     for (let i = lengths.length - 2; i >= 0; i--) lengths[i] += lengths[i + 1];
     paper.listeningRemainingMs = lengths;
@@ -1810,6 +1851,7 @@ async function prepareListening(start, timing) {
     start.textContent = "開始聽解 →";
     start.onclick = () => { transition("listening"); playClip(); };
   } catch {
+    if (!isCurrent()) return;
     timing.textContent = "無法讀取聽解錄音，請重試。";
     start.textContent = "重新讀取錄音";
     start.onclick = () => prepareListening(start, timing);
@@ -1817,7 +1859,35 @@ async function prepareListening(start, timing) {
     probe.onerror = probe.onloadedmetadata = null;
     probe.removeAttribute("src");
     probe.load();
-    start.disabled = false;
+    if (isCurrent()) start.disabled = false;
+  }
+}
+
+async function testVolume(event) {
+  const control = event.currentTarget;
+  control.disabled = true;
+  control.textContent = "正在播放測試音";
+  let context;
+  try {
+    context = new AudioContext();
+    await context.resume();
+    if (!control.isConnected || session?.stage !== "break") return;
+    const tone = context.createOscillator(), gain = context.createGain();
+    const now = context.currentTime;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.12, now + 0.04);
+    gain.gain.linearRampToValueAtTime(0, now + 0.5);
+    tone.connect(gain).connect(context.destination);
+    const ended = new Promise(resolve => { tone.onended = resolve; });
+    tone.start(now);
+    tone.stop(now + 0.5);
+    await ended;
+    control.textContent = "播放測試音";
+  } catch {
+    control.textContent = "測試音未能播放，重試";
+  } finally {
+    if (context) await context.close();
+    control.disabled = false;
   }
 }
 
@@ -1836,13 +1906,17 @@ function renderBreak(box) {
     element("h2", "準備開始聽解"),
     element("p", (exam.listen ? "筆試階段已結束並鎖定答案。" : "") + "點擊下方按鈕後將開始聽解計時並播放錄音。")
   );
-  const list = element("div", null, "breakChecklist");
-  const timing = element("span");
+  const list = element("ul", null, "breakChecklist");
+  const timing = element("li");
+  const volume = element("li", "開始前請確認喇叭或耳機音量。");
+  volume.append(button("播放測試音", testVolume, "link"));
   const start = element("button", "開始聽解 →", "primary");
+  start.type = "button";
   list.append(
     timing,
-    element("span", session.mode === "practice" ? "練習時可暫停錄音，計時會繼續。" : "模擬考錄音將連續播放，可自由切換題目。"),
-    element("span", "全部錄音播畢 5 秒後自動交卷。離開試卷或重新整理後，聽解須從第一題重新作答。")
+    volume,
+    element("li", session.mode === "practice" ? "練習時可暫停錄音，計時會繼續。" : "模擬考全程連播，無法暫停，可自由切換題目。"),
+    element("li", "全部錄音播畢 5 秒後自動交卷。離開試卷或重新整理後，聽解須從第一題重新作答。")
   );
   card.append(list, start);
   box.append(card);
@@ -2002,6 +2076,15 @@ function render({preserveDialogs = false} = {}) {
 
 const smallScreen = matchMedia("(max-width: 780px)");
 const desktopDesk = matchMedia("(min-width: 1021px)");
+const deskHeader = document.querySelector(".deskHeader");
+const deskBarSizes = new ResizeObserver(entries => {
+  for (const {target} of entries) {
+    const property = target === deskHeader ? "--header-height" : "--sound-height";
+    $("desk").style.setProperty(property, target.offsetHeight + "px");
+  }
+});
+deskBarSizes.observe(deskHeader);
+deskBarSizes.observe($("sound"));
 desktopDesk.addEventListener("change", () => {
   if (session?.stage === "listening") render({preserveDialogs: true});
 });
@@ -2072,8 +2155,20 @@ window.addEventListener("storage", event => {
   }
 });
 
-$("homeBtn").onclick = () => {
+function confirmListeningUnload(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+$("homeBtn").onclick = async () => {
   const prevId = exam?.id;
+  if (session?.stage === "listening") {
+    const record = session;
+    const confirmed = await askConfirmation("離開這輪聽解？",
+      "返回後會清空本輪聽解的答案、標記與作答進度，筆試紀錄會保留。下次須從第一題重新開始聽解。",
+      "清空聽解並返回", {cancel: "繼續作答", destructive: true});
+    if (!confirmed || session !== record || session.stage !== "listening" || expire()) return;
+  }
   home(prevId);
   if (prevId) {
     const card = $("paperList").querySelector('[data-paper-id="' + prevId + '"]');
@@ -2097,7 +2192,7 @@ $("statusFilters").onclick = e => {
 
 $("playPause").onclick = () => {
   if (expire()) return;
-  if ($("player").paused) playClip();
+  if ($("player").paused || playbackFailed || $("player").error) playClip();
   else if (session?.mode === "practice") $("player").pause();
 };
 
@@ -2139,7 +2234,7 @@ $("player").onpause = () => {
     practicePlayback = null;
   }
   if (session?.stage === "listening" && session.mode !== "practice" &&
-      activeTrack && player.readyState && player.paused && !player.ended && !player.error) {
+      activeTrack && player.readyState && player.paused && !player.ended && !player.error && !playbackFailed) {
     playClip();
   }
   updatePlayback();
@@ -2163,9 +2258,13 @@ $("player").onended = () => {
   session.deadline = Math.max(session.deadline, session.advanceAt);
   save();
   updatePlayback();
+  showTime();
   updateListeningCountdown();
 };
+for (const event of ["loadeddata", "waiting", "playing", "canplay", "error"])
+  $("player").addEventListener(event, updatePlayback);
 $("player").ontimeupdate = () => {
+  if (session?.stage === "listening") updateSoundTime();
   if (session && session.stage !== "listening" && Math.abs($("player").currentTime - session.position) >= 3) savePosition();
 };
 
@@ -2189,8 +2288,7 @@ window.addEventListener("keydown", e => {
   }
 
   if (!review && !e.shiftKey && e.key.toLowerCase() === "f") {
-    const flags = $("question").querySelectorAll(".uncertainty input");
-    const flag = flags.length === 1 ? flags[0] : document.activeElement.closest(".questionBlock")?.querySelector(".uncertainty input");
+    const flag = $("question").querySelector(".uncertainty input");
     if (flag) {
       e.preventDefault();
       if (!e.repeat) flag.click();
@@ -2200,15 +2298,11 @@ window.addEventListener("keydown", e => {
 
   const unknown = e.key === "0" && session.mode === "practice";
   if (!review && (unknown || /^[1-4]$/.test(e.key))) {
-    const blocks = $("question").querySelectorAll(".choices");
-    const choices = blocks.length === 1 ? blocks[0] : onFlag && document.activeElement.closest(".questionBlock")?.querySelector(".choices");
-    if (choices) {
-      const idx = unknown ? UNKNOWN_CHOICE : Number(e.key) - 1;
-      const choiceBtn = choices.querySelector('[data-choice-index="' + idx + '"]');
-      if (choiceBtn && !choiceBtn.disabled) {
-        e.preventDefault();
-        choiceBtn.click();
-      }
+    const idx = unknown ? UNKNOWN_CHOICE : Number(e.key) - 1;
+    const choiceBtn = $("question").querySelector('.choices [data-choice-index="' + idx + '"]');
+    if (choiceBtn && !choiceBtn.disabled) {
+      e.preventDefault();
+      choiceBtn.click();
     }
   }
 });

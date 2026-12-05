@@ -823,6 +823,19 @@ button:disabled {
 .reviewFilters button, #reviewAudio button { min-block-size: 28px; padding: 3px 8px; }
 
 /* 計時器 */
+#countdownControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#showCountdown {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .clockBadge:empty {
   display: none;
 }
@@ -875,10 +888,31 @@ button:disabled {
   background: var(--accent-soft);
 }
 
-.soundBar:has(#playPause:not([hidden])) {
+.soundBar.isListening {
   position: sticky;
-  inset-block-start: 54px;
+  inset-block-start: var(--header-height, 0px);
+  min-block-size: 50px;
   z-index: 15;
+}
+
+.isListening .soundControls {
+  min-block-size: 32px;
+  min-inline-size: min(100%, 14rem);
+  justify-content: flex-end;
+}
+
+#soundStatus, #soundTime {
+  color: var(--ink-2);
+  font-size: 0.85rem;
+}
+
+#soundStatus:empty, #soundTime:empty {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .isPlaying .soundDot { animation: soundPulse 1.8s ease-in-out infinite alternate; }
+  @keyframes soundPulse { to { opacity: 0.45; } }
 }
 
 .soundMeta {
@@ -1587,12 +1621,14 @@ label.uncertainty {
 
 .answerSheet {
   position: sticky;
-  inset-block-start: 64px;
+  inset-block-start: calc(var(--header-height, 0px) + var(--sticky-sound-height, 0px) + 12px);
   padding: 12px;
-  max-block-size: calc(100dvh - 84px);
+  max-block-size: calc(100dvh - var(--header-height, 0px) - var(--sticky-sound-height, 0px) - 32px);
   display: flex;
   flex-direction: column;
 }
+
+.soundBar.isListening ~ .deskGrid { --sticky-sound-height: var(--sound-height, 0px); }
 
 .sheetSummary {
   display: flex;
@@ -1779,6 +1815,7 @@ label.uncertainty {
   text-align: start;
   margin-block-end: 20px;
   padding: 12px 14px;
+  padding-inline-start: 2.25em;
   border-radius: var(--radius-md);
   background: var(--bg);
   border: 1px solid var(--line);
@@ -2073,7 +2110,7 @@ dialog::backdrop {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }
-  .soundBar:has(#playPause:not([hidden])) {
+  .soundBar.isListening {
     position: static;
   }
   .answerSheet {

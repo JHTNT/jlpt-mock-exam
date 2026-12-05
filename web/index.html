@@ -114,6 +114,8 @@
         </div>
         <audio preload="metadata" id="player"></audio>
         <div class="soundControls">
+          <span id="soundStatus" role="status"></span>
+          <span id="soundTime" role="timer" title="本段已播時間" aria-label="本段已播時間"></span>
           <button type="button" id="playPause" class="btnPrimary soundBtn">播放</button>
           <div id="reviewAudio" hidden>
             <button type="button" data-seek="-5" aria-label="倒退 5 秒">↺ -5s</button>
