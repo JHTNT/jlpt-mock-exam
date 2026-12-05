@@ -15,6 +15,8 @@ const prefix = "jlpt-mock-exam.v1.";
 const fontKey = "jlpt-mock-exam.ui.font";
 const modeKey = "jlpt-mock-exam.ui.mode";
 const themeKey = "jlpt-mock-exam.ui.theme";
+const countdownKey = "jlpt-mock-exam.ui.showCountdown";
+const showCountdown = $("showCountdown");
 const UNKNOWN_CHOICE = "unknown";
 const modeLabel = mode => mode === "practice" ? "練習模式" : "模擬考";
 const statusLabels = {correct: "答對", wrong: "答錯", unknown: "不會", blank: "未答"};
@@ -738,7 +740,8 @@ function updateListeningCountdown() {
   const [, end] = clipBounds();
   const seconds = Math.ceil((session.advanceAt - Date.now()) / 1000);
   if (seconds > 0) {
-    const message = seconds + (end === exam.items.length ? " 秒後交卷" : " 秒後進入下一題");
+    const action = end === exam.items.length ? "交卷" : "進入下一題";
+    const message = (showCountdown.checked ? seconds + " 秒後" : "即將") + action;
     if ($("advanceStatus").textContent !== message) $("advanceStatus").textContent = message;
     return;
   }
@@ -786,7 +789,7 @@ function tick() {
 
 function showTime() {
   const clock = $("clock");
-  if (!session.deadline) {
+  if (!session.deadline || !showCountdown.checked) {
     clock.textContent = "";
     clock.classList.remove("warn", "urgent");
     return;
@@ -1841,6 +1844,7 @@ function render({preserveDialogs = false} = {}) {
   if (listening || review || stage === "practice") track = item.audio;
   setTrack(track, end - first > 1 ? "第 " + (first + 1) + "～" + end + " 題共用聽力" : variant ? "大題聽力" : "本題聽力");
   updatePlayback();
+  $("countdownControl").hidden = !session.deadline && !listening;
   showTime();
 
   const showMap = !isBreak(stage) && (stage !== "done" || review);
@@ -1938,6 +1942,11 @@ try { applyFont(localStorage.getItem(fontKey) || "md"); }
 catch { applyFont("md"); }
 
 try { applyTheme(localStorage.getItem(themeKey)); } catch { applyTheme("light"); }
+try { showCountdown.checked = localStorage.getItem(countdownKey) !== "false"; } catch {}
+showCountdown.onchange = () => {
+  try { localStorage.setItem(countdownKey, String(showCountdown.checked)); } catch {}
+  tick();
+};
 for (const btn of document.querySelectorAll(".themeControl button")) {
   btn.onclick = () => {
     applyTheme(btn.dataset.theme);
@@ -1973,6 +1982,10 @@ $("lightbox").onclick = e => {
 };
 
 window.addEventListener("storage", event => {
+  if (event.storageArea === localStorage && (event.key === countdownKey || event.key === null)) {
+    showCountdown.checked = event.newValue !== "false";
+    tick();
+  }
   if (event.storageArea === localStorage && (event.key === themeKey || event.key === null)) applyTheme(event.newValue);
   if (event.storageArea === localStorage && event.key === modeKey) selectMode(event.newValue);
   if (event.storageArea === localStorage && event.key?.startsWith(prefix) && !$("home").hidden) {
