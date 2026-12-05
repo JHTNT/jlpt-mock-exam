@@ -17,6 +17,7 @@ const modeKey = "jlpt-mock-exam.ui.mode";
 const themeKey = "jlpt-mock-exam.ui.theme";
 const countdownKey = "jlpt-mock-exam.ui.showCountdown";
 const showCountdown = $("showCountdown");
+const listeningGraceMs = 5000;
 const UNKNOWN_CHOICE = "unknown";
 const modeLabel = mode => mode === "practice" ? "練習模式" : "模擬考";
 const statusLabels = {correct: "答對", wrong: "答錯", unknown: "不會", blank: "未答"};
@@ -30,6 +31,7 @@ let selectedLevel = null;
 let statusFilter = "all";
 let reviewFilter = "all";
 let playbackRate = 1;
+let practicePlayback = null;
 let isOpening = false;
 let lastPassageKey = null;
 let lastPassageScroll = 0;
@@ -169,10 +171,7 @@ function isQuestionTimingActive() {
     document.visibilityState !== "hidden");
 }
 function currentTimedIndices() {
-  if (!isQuestionTimingActive()) return [];
-  if (session.stage !== "listening") return [session.index];
-  const [first, end] = clipBounds();
-  return Array.from({length: end - first}, (_, i) => first + i);
+  return isQuestionTimingActive() ? [session.index] : [];
 }
 function syncQuestionTimer(now = Date.now()) {
   const indices = currentTimedIndices();
@@ -204,6 +203,8 @@ function save() {
   const now = Date.now();
   flushQuestionTime(now);
   syncQuestionTimer(now);
+  // Keep the saved pre-listening checkpoint until the whole attempt is submitted.
+  if (session.stage === "listening") return;
   session.total = exam.items.length;
   if (session.stage !== "done") session.updatedAt = now;
   if (session.stage === "done") session.result = computeResult();
@@ -222,6 +223,7 @@ function normalize(id, raw) {
   const paperCode = id.slice(0, 7).replace("-", "") + levelOf(id);
   const splitVocabulary = Boolean(officialMinutes[levelOf(id)].vocabulary);
   const writtenCounts = {written: 0, grammarReading: 0};
+  const clips = new Set();
   let listeningGroup = 0;
   for (const [section, group] of raw.sections.entries()) {
     const subject = Math.floor(group.questionType / 10);
@@ -232,6 +234,7 @@ function normalize(id, raw) {
     if (part(id) && !(subject === 1 || [21, 22].includes(group.questionType) || subject === 4)) continue;
     function visit(q, parents, path) {
       if (!q) return;
+      if (subject === 4 && q.audio) clips.add(q.audio);
       if (q.questions) {
         q.questions.forEach((child, i) => visit(child, [...parents, q], [...path, i]));
         return;
@@ -265,7 +268,8 @@ function normalize(id, raw) {
   const firstListening = items.findIndex(q => q.subject === 4);
   const listen = firstListening < 0 ? items.length : firstListening;
   const firstGrammarReading = items.findIndex(q => q.subject === 2 || q.subject === 3);
-  return {id, items, base: raw.base, grammar: firstGrammarReading < 0 ? listen : firstGrammarReading, listen};
+  return {id, items, base: raw.base, listeningTracks: raw.base.audio ? [raw.base.audio] : [...clips],
+    grammar: firstGrammarReading < 0 ? listen : firstGrammarReading, listen};
 }
 async function questionKeys(items) {
   const encoder = new TextEncoder();
@@ -652,6 +656,14 @@ async function openPaper(id, fresh = false, mode = selectedMode) {
     }
     exportPaperCache.delete(id);
     session.questionKeys = keys;
+    if (session.stage === "listening") {
+      for (let i = exam.listen; i < exam.items.length; i++) {
+        delete session.answers[i];
+        if (session.uncertain) delete session.uncertain[i];
+        session.questionTimes[i] = 0;
+      }
+      setStage("break");
+    }
     let stage = session.stage;
     if (stage === "practice" && (official.vocabulary || paper.minutes.written || !paper.listen)) {
       stage = "written";
@@ -694,18 +706,17 @@ function skipEmptyStages(stage) {
   return stage;
 }
 
-// Some questions share an indivisible recording, including pairs on regular papers.
-function clipBounds() {
-  const {items} = exam;
-  const {audio} = items[session.index];
-  let first = session.index, end = first + 1;
-  while (first > exam.listen && items[first - 1].audio === audio) first--;
-  while (end < items.length && items[end].audio === audio) end++;
-  return [first, end];
+function listeningTrackIndex(src = session.track) {
+  return exam.listeningTracks.findIndex(path => media(path) === src);
+}
+
+function setListeningTrack(index) {
+  const title = exam.base.audio ? "整場聽力" : "聽力錄音 " + (index + 1) + " / " + exam.listeningTracks.length;
+  setTrack(exam.listeningTracks[index], title);
 }
 
 function savePosition() {
-  if (!session || review || !activeTrack || session.stage === "done" || !$("player").readyState) return;
+  if (!session || review || !activeTrack || session.stage === "listening" || session.stage === "done" || !$("player").readyState) return;
   session.position = $("player").currentTime;
   session.track = activeTrack;
   save();
@@ -720,11 +731,11 @@ function setTrack(path, title = "") {
   if (player.playbackRate !== playbackRate) player.playbackRate = playbackRate;
   player.controls = !locked;
   player.hidden = locked;
-  $("playPause").hidden = !locked;
   $("reviewAudio").hidden = locked || !src;
   $("soundLabel").textContent = title;
   $("advanceStatus").textContent = "";
   if (src === activeTrack) return;
+  practicePlayback = null;
   activeTrack = src;
   player.pause();
   player.removeAttribute("src");
@@ -749,24 +760,23 @@ function playClip() {
 }
 
 function updatePlayback() {
-  $("playPause").textContent = $("player").paused ? "▶ 播放" : "❚❚ 暫停";
+  const paused = $("player").paused;
+  $("playPause").hidden = session?.stage !== "listening" ||
+    (session.mode !== "practice" && (!paused || Boolean(session.advanceAt)));
+  $("playPause").textContent = paused ? "▶ 播放" : "❚❚ 暫停";
   $("playPause").disabled = Boolean(session?.advanceAt);
 }
 
 function updateListeningCountdown() {
   if (session?.stage !== "listening" || !session.advanceAt) return;
-  const [, end] = clipBounds();
   const seconds = Math.ceil((session.advanceAt - Date.now()) / 1000);
   if (seconds > 0) {
-    const action = end === exam.items.length ? "交卷" : "進入下一題";
-    const message = (showCountdown.checked ? seconds + " 秒後" : "即將") + action;
+    const message = (showCountdown.checked ? seconds + " 秒後" : "即將") + "交卷";
     if ($("advanceStatus").textContent !== message) $("advanceStatus").textContent = message;
     return;
   }
   session.advanceAt = null;
-  if (end === exam.items.length) return transition("done");
-  jump(end);
-  playClip();
+  transition("done");
 }
 
 function setStage(stage, index) {
@@ -792,8 +802,25 @@ function transition(stage) {
   window.scrollTo(0, 0);
 }
 
+function accountForPracticeBuffering() {
+  if (!practicePlayback) return;
+  const playedMs = ($("player").currentTime - practicePlayback.position) * 1000;
+  const remainingMs = practicePlayback.remainingMs - playedMs;
+  session.deadline = Math.max(session.deadline, Date.now() + remainingMs);
+}
+
 function expire() {
-  if (!session?.deadline || Date.now() < session.deadline) return false;
+  if (!session?.deadline) return false;
+  accountForPracticeBuffering();
+  if (session.stage === "listening" && session.mode !== "practice" && !session.advanceAt) {
+    const player = $("player");
+    const index = listeningTrackIndex(activeTrack);
+    if (index >= 0 && !player.paused) {
+      const remaining = exam.listeningRemainingMs[index] - player.currentTime * 1000;
+      session.deadline = Math.max(session.deadline, Date.now() + remaining + listeningGraceMs);
+    }
+  }
+  if (Date.now() < session.deadline) return false;
   flushQuestionTime(session.deadline);
   transition(afterPhase(session.stage));
   return true;
@@ -1310,10 +1337,8 @@ function appendShortcutHint(container) {
     if (session.mode === "practice") hint.append(element("kbd", "0"), " 不會 · ");
     hint.append(element("kbd", "F"), " 不確定");
   }
-  if (session.stage !== "listening") {
-    if (!review) hint.append(" · ");
-    hint.append(element("kbd", "←"), " ", element("kbd", "→"), " 切換題目");
-  }
+  if (!review) hint.append(" · ");
+  hint.append(element("kbd", "←"), " ", element("kbd", "→"), " 切換題目");
   container.append(hint);
 }
 
@@ -1555,7 +1580,7 @@ $("recordFile").onchange = async event => {
 
 const analysisPrompt = "請用繁體中文分析這份 JLPT 作答紀錄，引用題號與日文線索，指出優先複習的題型與練習方法。\n" +
   "「答錯」是選錯選項，「不會」是主動放棄猜題，「未答」是留白。請一併比較答對題與各題耗時。" +
-  "耗時只計前景作答時間，共用聽力按題平分；平均耗時只計有紀錄的題目。<u>...</u> 標示題目畫線處。";
+  "耗時只計前景作答時間，平均耗時只計有紀錄的題目。<u>...</u> 標示題目畫線處。";
 
 function summaryTable(heading, rows) {
   const lines = ["| " + heading + " | 題數 | 答對 | 答錯 | 不會 | 未答 | 正確率 | 總耗時（秒） | 平均（秒） |",
@@ -1757,6 +1782,45 @@ function score(box) {
   box.append(sheet);
 }
 
+async function prepareListening(start, timing) {
+  const paper = exam;
+  start.disabled = true;
+  timing.textContent = "正在讀取錄音時長…";
+  const probe = new Audio();
+  probe.preload = "metadata";
+  try {
+    const lengths = [];
+    for (const path of paper.listeningTracks) {
+      if (!start.isConnected) return;
+      const duration = await new Promise((resolve, reject) => {
+        probe.onloadedmetadata = () => resolve(probe.duration);
+        probe.onerror = reject;
+        probe.src = media(path);
+      });
+      if (!Number.isFinite(duration) || duration <= 0) throw Error();
+      lengths.push(Math.ceil(duration * 1000));
+    }
+    if (!start.isConnected) return;
+    if (!lengths.length) throw Error();
+    for (let i = lengths.length - 2; i >= 0; i--) lengths[i] += lengths[i + 1];
+    paper.listeningRemainingMs = lengths;
+    const limit = Math.max(officialMinutes[levelOf(paper.id)].listening * 60000, lengths[0] + listeningGraceMs);
+    paper.minutes.listening = limit / 60000;
+    timing.textContent = "聽解作答時限：" + formatDuration(limit);
+    start.textContent = "開始聽解 →";
+    start.onclick = () => { transition("listening"); playClip(); };
+  } catch {
+    timing.textContent = "無法讀取聽解錄音，請重試。";
+    start.textContent = "重新讀取錄音";
+    start.onclick = () => prepareListening(start, timing);
+  } finally {
+    probe.onerror = probe.onloadedmetadata = null;
+    probe.removeAttribute("src");
+    probe.load();
+    start.disabled = false;
+  }
+}
+
 function renderBreak(box) {
   const card = element("div", null, "breakCard");
   if (session.stage === "grammarBreak") {
@@ -1770,22 +1834,19 @@ function renderBreak(box) {
   }
   card.append(
     element("h2", "準備開始聽解"),
-    element("p", (exam.listen ? "筆試階段已結束並鎖定答案。" : "") + "點擊下方按鈕後將開始聽解計時並播放第一段錄音。")
+    element("p", (exam.listen ? "筆試階段已結束並鎖定答案。" : "") + "點擊下方按鈕後將開始聽解計時並播放錄音。")
   );
   const list = element("div", null, "breakChecklist");
+  const timing = element("span");
+  const start = element("button", "開始聽解 →", "primary");
   list.append(
-    element("span", "• 請確認喇叭或耳機音量適中"),
-    element("span", "• 聽解作答時限：" + exam.minutes.listening + " 分鐘"),
-    element("span", "• 每段錄音播畢後提供 5 秒作答緩衝，倒數結束自動進入下一題")
+    timing,
+    element("span", session.mode === "practice" ? "練習時可暫停錄音，計時會繼續。" : "模擬考錄音將連續播放，可自由切換題目。"),
+    element("span", "全部錄音播畢 5 秒後自動交卷。離開試卷或重新整理後，聽解須從第一題重新作答。")
   );
-  card.append(
-    list,
-    button("開始聽解 →", () => {
-      transition("listening");
-      playClip();
-    }, "primary")
-  );
+  card.append(list, start);
   box.append(card);
+  prepareListening(start, timing);
 }
 
 /* ==========================================================================
@@ -1856,14 +1917,14 @@ function render({preserveDialogs = false} = {}) {
   })[stage];
 
   const item = exam.items[session.index];
-  let track = null;
   const listening = stage === "listening";
-  const [first, end] = listening ? clipBounds() : [session.index, session.index + 1];
-  const picturePage = listening && desktopDesk.matches && exam.items.slice(first, end)
-    .some(q => q.q.image || q.parents.some(parent => parent.image));
-  if (listening || review || stage === "practice") track = item.audio;
-  setTrack(track, end - first > 1 ? "問題 " + item.paperRef.group + "・" + paperNumber(exam.items[first].paperRef) +
-    "～" + paperNumber(exam.items[end - 1].paperRef) + " 番共用聽力" : variant ? "大題聽力" : "本題聽力");
+  const picturePage = listening && desktopDesk.matches &&
+    (item.q.image || item.parents.some(parent => parent.image));
+  if (listening) {
+    setListeningTrack(Math.max(0, listeningTrackIndex()));
+  } else {
+    setTrack(review || stage === "practice" ? item.audio : null, variant ? "大題聽力" : "本題聽力");
+  }
   updatePlayback();
   $("countdownControl").hidden = !session.deadline && !listening;
   showTime();
@@ -1882,11 +1943,11 @@ function render({preserveDialogs = false} = {}) {
   }
 
   // 長文讀解 / 共用文章 -> 左右並排模式；一般題目 / 聽解 -> 單欄紙卷模式
-  const useSplit = !listening && end - first === 1 && hasReadingPassage(item);
+  const useSplit = !listening && hasReadingPassage(item);
   if (useSplit) {
     box.classList.add("splitMode");
     grid.classList.add("hasSplit");
-    renderSplitQuestion(box, first);
+    renderSplitQuestion(box, session.index);
   } else {
     lastPassageKey = null;
     lastPassageScroll = 0;
@@ -1900,21 +1961,9 @@ function render({preserveDialogs = false} = {}) {
       if (figures.childElementCount) content.prepend(figures);
       wrap.append(content);
     } else {
-      for (let i = first; i < end; i++) answerCard(wrap, i, i === first);
+      answerCard(wrap, session.index, true);
     }
-    if (listening) {
-      const nav = element("div", null, "actions");
-      if (picturePage && end - first > 1) {
-        const prev = button("← 上一小題", () => jump(session.index - 1));
-        prev.disabled = session.index === first;
-        const next = button("下一小題 →", () => jump(session.index + 1));
-        next.disabled = session.index + 1 === end;
-        nav.append(prev, element("span", (session.index - first + 1) + " / " + (end - first)), next);
-      }
-      nav.append(button("交卷看成績", finishPhase, "link"));
-      wrap.append(nav);
-      appendShortcutHint(wrap);
-    } else navigation(wrap);
+    navigation(wrap);
     box.append(wrap);
   }
 
@@ -1934,13 +1983,11 @@ function render({preserveDialogs = false} = {}) {
     const tile = button(paperNumber(paperRef), () => {
       if (review && !matchesReview(i, reviewFilter)) reviewFilter = "all";
       if (smallScreen.matches) $("answerSheet").open = false;
-      if (listening && !picturePage) $("question-" + i)?.scrollIntoView({block: "start"});
-      else jump(i);
+      jump(i);
     }, "tile");
     tile.id = "tile-" + i;
-    tile.disabled = listening && (i < first || i >= end);
     updateAnswerTile(tile, i);
-    if (picturePage ? i === session.index : i >= first && i < end) {
+    if (i === session.index) {
       tile.classList.add("current");
       tile.setAttribute("aria-current", "step");
     }
@@ -2051,10 +2098,17 @@ $("statusFilters").onclick = e => {
 $("playPause").onclick = () => {
   if (expire()) return;
   if ($("player").paused) playClip();
-  else $("player").pause();
+  else if (session?.mode === "practice") $("player").pause();
 };
 
-$("player").onplay = updatePlayback;
+$("player").onplay = () => {
+  const player = $("player");
+  if (session?.stage === "listening" && session.mode === "practice" && !player.paused) {
+    // Between play and pause, charge only the time the recording advances.
+    practicePlayback = {position: player.currentTime, remainingMs: session.deadline - Date.now()};
+  }
+  updatePlayback();
+};
 for (const btn of $("reviewAudio").querySelectorAll("[data-seek]")) {
   btn.onclick = () => {
     const player = $("player");
@@ -2078,19 +2132,44 @@ $("player").onratechange = () => {
   for (const btn of $("reviewAudio").querySelectorAll("[data-rate]"))
     btn.setAttribute("aria-pressed", String(Number(btn.dataset.rate) === playbackRate));
 };
-$("player").onpause = () => { updatePlayback(); savePosition(); };
+$("player").onpause = () => {
+  const player = $("player");
+  if (player.paused) {
+    accountForPracticeBuffering();
+    practicePlayback = null;
+  }
+  if (session?.stage === "listening" && session.mode !== "practice" &&
+      activeTrack && player.readyState && player.paused && !player.ended && !player.error) {
+    playClip();
+  }
+  updatePlayback();
+  savePosition();
+};
 $("player").onended = () => {
   if (session?.stage !== "listening" || !$("player").ended || session.advanceAt || expire()) return;
-  session.advanceAt = Date.now() + 5000;
+  const index = listeningTrackIndex(activeTrack);
+  if (index < 0) return;
+  const next = exam.listeningTracks[index + 1];
+  if (next) {
+    session.track = media(next);
+    session.position = 0;
+    setListeningTrack(index + 1);
+    save();
+    playClip();
+    return;
+  }
+  session.track = activeTrack;
+  session.advanceAt = Date.now() + listeningGraceMs;
+  session.deadline = Math.max(session.deadline, session.advanceAt);
   save();
   updatePlayback();
   updateListeningCountdown();
 };
 $("player").ontimeupdate = () => {
-  if (session && Math.abs($("player").currentTime - session.position) >= 3) savePosition();
+  if (session && session.stage !== "listening" && Math.abs($("player").currentTime - session.position) >= 3) savePosition();
 };
 
-// 鍵盤快捷鍵（作答與檢討時有效，不干擾輸入元件或聽解鎖定流程）
+// 鍵盤快捷鍵（作答與檢討時有效，不干擾輸入元件）
 window.addEventListener("keydown", e => {
   if ($("desk").hidden || !exam || !session) return;
   if ($("lightbox").open || $("confirmation").open || document.activeElement?.isContentEditable) return;
@@ -2102,7 +2181,7 @@ window.addEventListener("keydown", e => {
   const stage = session.stage;
   if (isBreak(stage) || (stage === "done" && !review)) return;
 
-  if (stage !== "listening" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
     const index = adjacentQuestion(e.key === "ArrowLeft" ? -1 : 1);
     e.preventDefault();
     if (index !== undefined) jump(index);
